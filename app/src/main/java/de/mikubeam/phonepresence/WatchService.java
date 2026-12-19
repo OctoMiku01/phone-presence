@@ -91,6 +91,7 @@ public class WatchService extends NotificationListenerService {
     private long startWall;      // when it started playing (ms since 1970, for the website)
     private long firstSeen;      // elapsedRealtime when first seen playing
     private long lastPlaying;    // elapsedRealtime when last seen playing
+    private long lastSeen;       // elapsedRealtime when last seen at all (playing or paused)
     private String thumbHash;    // thumbnail stored on the website
     private boolean thumbTried;
     private boolean reported;    // whether the website shows it
@@ -240,6 +241,7 @@ public class WatchService extends NotificationListenerService {
                 m = null;
             } else {
                 lastPlaying = now;
+                lastSeen = now;
                 if (reported && now - lastSent >= Settings.HEARTBEAT_MS) report(now, null, true, -1, 0, 1f);
                 return;
             }
@@ -253,14 +255,20 @@ public class WatchService extends NotificationListenerService {
             startWall = System.currentTimeMillis();
             firstSeen = now;
             lastPlaying = now;
+            lastSeen = now;
             thumbHash = null;
             thumbTried = false;
-        } else if (m != null && m.playing) {
-            lastPlaying = now;
+        } else if (m != null && k.equals(key)) {
+            lastSeen = now;
+            if (m.playing) lastPlaying = now;
         }
-        // Stopped: nothing plays any more, or it has stayed paused for too long.
+        // Stopped: gone from the media controls for a minute (another video only counts once it
+        // plays), or paused for longer than the chosen time (0 = no limit).
         boolean same = k != null && k.equals(key);
-        if (key != null && !(same && m.playing) && now - lastPlaying > Settings.PAUSE_MS) {
+        long pauseMs = settings.pauseMs();
+        if (key != null && (!same
+                ? now - lastSeen > Settings.GONE_MS
+                : !m.playing && pauseMs > 0 && now - lastPlaying > pauseMs)) {
             if (reported) send(null);
             status("Stopped: " + title);
             forget();
@@ -271,7 +279,7 @@ public class WatchService extends NotificationListenerService {
             return;
         }
         if (!same) return;
-        // Report the video once it has played long enough; after that every minute while it plays,
+        // Report the video once it has played long enough; after that every minute (paused too),
         // and right away when it is paused, plays again or jumps (seeking).
         boolean due;
         if (!reported) {
@@ -279,7 +287,7 @@ public class WatchService extends NotificationListenerService {
             if (!due && m.playing) status("Seen: " + title + " (counts after 20 s)");
         } else if (m.playing != sentPlaying) {
             due = true;
-        } else if (m.playing && now - lastSent >= Settings.HEARTBEAT_MS) {
+        } else if (now - lastSent >= Settings.HEARTBEAT_MS) {
             due = true;
         } else if (m.position >= 0 && sentPosition >= 0) {
             long expected = sentPosition + (m.playing ? (long) ((now - lastSent) * sentSpeed) : 0);

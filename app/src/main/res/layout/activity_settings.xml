@@ -130,6 +130,37 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- Paused videos -->
+            <com.google.android.material.card.MaterialCardView style="@style/Card">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        style="@style/CardLabel"
+                        android:text="Paused videos" />
+
+                    <com.google.android.material.textfield.TextInputLayout
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:hint="Show paused videos for">
+
+                        <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                            android:id="@+id/pause_time"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:inputType="none" />
+                    </com.google.android.material.textfield.TextInputLayout>
+
+                    <TextView
+                        style="@style/Hint"
+                        android:text="How long a paused video stays on the website (as “Paused”). Swiping the player notification away or closing the app ends it after a minute either way." />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
             <!-- Hide list -->
             <com.google.android.material.card.MaterialCardView style="@style/Card">
 

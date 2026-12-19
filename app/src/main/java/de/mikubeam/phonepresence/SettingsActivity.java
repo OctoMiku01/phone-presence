@@ -18,6 +18,7 @@ import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.textfield.MaterialAutoCompleteTextView;
 import com.google.android.material.textfield.TextInputEditText;
 
 import java.util.ArrayList;
@@ -62,6 +63,7 @@ public class SettingsActivity extends AppCompatActivity {
         url.setText(settings.url());
         token.setText(settings.token());
         hide.setText(settings.hideText());
+        showPauseTime();
 
         testResult = findViewById(R.id.test_result);
         test = findViewById(R.id.test);
@@ -92,6 +94,21 @@ public class SettingsActivity extends AppCompatActivity {
 
     private static String text(TextInputEditText field) {
         return field.getText() == null ? "" : field.getText().toString();
+    }
+
+    // ---------- Paused videos ----------
+
+    private void showPauseTime() {
+        MaterialAutoCompleteTextView box = findViewById(R.id.pause_time);
+        box.setSimpleItems(Settings.PAUSE_NAMES);
+        long current = settings.pauseMs();
+        int index = 2;
+        for (int i = 0; i < Settings.PAUSE_CHOICES.length; i++) if (Settings.PAUSE_CHOICES[i] == current) index = i;
+        box.setText(Settings.PAUSE_NAMES[index], false);
+        box.setOnItemClickListener((parent, view, position, id) -> {
+            settings.setPauseMs(Settings.PAUSE_CHOICES[position]);
+            WatchService.poke();
+        });
     }
 
     // ---------- Apps ----------

@@ -30,9 +30,13 @@ final class Settings {
     static final long MIN_PLAY_MS = 20_000;
     /** Anything shorter is left out: Shorts, ads, clips. */
     static final long MIN_LENGTH_MS = 90_000;
-    /** Paused longer than this counts as stopped. */
-    static final long PAUSE_MS = 60_000;
-    /** While a video plays, the website hears from the app this often. */
+    /** Gone from the media controls this long (notification swiped away, app closed) = stopped. */
+    static final long GONE_MS = 60_000;
+    /** Choices for how long a paused video stays on the website (0 = until it is closed). */
+    static final long[] PAUSE_CHOICES = { 60_000, 300_000, 600_000, 1_800_000, 3_600_000, 0 };
+    static final String[] PAUSE_NAMES = { "1 minute", "5 minutes", "10 minutes", "30 minutes", "1 hour", "Always" };
+    /** While a video plays or is paused, the website hears from the app this often (it drops a row
+     *  it hasn't heard of for 3 minutes). */
     static final long HEARTBEAT_MS = 60_000;
 
     private final SharedPreferences prefs;
@@ -98,6 +102,11 @@ final class Settings {
     boolean paused() { return prefs.getBoolean("paused", false); }
 
     void setPaused(boolean paused) { prefs.edit().putBoolean("paused", paused).apply(); }
+
+    /** Paused longer than this counts as stopped; 0 = a paused video stays until it is closed. */
+    long pauseMs() { return prefs.getLong("pauseMs", 600_000); }
+
+    void setPauseMs(long ms) { prefs.edit().putLong("pauseMs", ms).apply(); }
 
     String hideText() { return prefs.getString("hide", ""); }
 
