@@ -25,7 +25,8 @@ import java.util.concurrent.Executors;
 
 /**
  * Watches the media sessions of the video apps (YouTube, Netflix, Twitch, ...) and tells the website
- * which video plays: once it has played 20 s, then every minute, and right away when it stops.
+ * which video plays and where in it: once it has played 20 s, then every minute, and right away
+ * when it is paused, plays again, jumps (seeking) or stops.
  * The same rules as pc-presence on the PC. Android only hands media sessions to an app with
  * notification access, which is why this is a notification listener; it never reads notifications.
  */
@@ -51,6 +52,9 @@ public class WatchService extends NotificationListenerService {
     private boolean thumbTried;
     private boolean reported;    // whether the website shows it
     private long lastSent;
+    private boolean sentPlaying;  // what the website was told last: playing or paused,
+    private long sentPosition;    // where in the video (-1 = unknown)
+    private float sentSpeed;      // and how fast it plays
     private String lastStatus;
 
     private final Runnable tick = new Runnable() {
@@ -103,6 +107,9 @@ public class WatchService extends NotificationListenerService {
         String app, title, channel;
         boolean playing, isShort;
         MediaMetadata metadata;
+        long position = -1;   // ms into the video, -1 = unknown (live stream)
+        long duration;        // ms, 0 = unknown
+        float speed = 1f;
     }
 
     /** The playing video of an allowed app, else a paused one, else null. Something shorter than
@@ -127,6 +134,16 @@ public class WatchService extends NotificationListenerService {
             m.playing = s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING;
             m.metadata = md;
             long length = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
+            // Where the video is: the app's last reported position plus the time since, while playing.
+            if (length > 0 && state != null && state.getPosition() >= 0) {
+                if (state.getPlaybackSpeed() > 0) m.speed = state.getPlaybackSpeed();
+                long pos = state.getPosition();
+                if (m.playing && state.getLastPositionUpdateTime() > 0) {
+                    pos += (long) ((SystemClock.elapsedRealtime() - state.getLastPositionUpdateTime()) * m.speed);
+                }
+                m.duration = length;
+                m.position = Math.max(0, Math.min(pos, length));
+            }
             if (length > 0 && length < Settings.MIN_LENGTH_MS) {
                 if (m.playing && shortOne == null) { m.isShort = true; shortOne = m; }
                 continue;
@@ -160,7 +177,7 @@ public class WatchService extends NotificationListenerService {
                 m = null;
             } else {
                 lastPlaying = now;
-                heartbeat(now, null);
+                if (reported && now - lastSent >= Settings.HEARTBEAT_MS) report(now, null, true, -1, 0, 1f);
                 return;
             }
         }
@@ -186,22 +203,43 @@ public class WatchService extends NotificationListenerService {
             forget();
             return;
         }
-        if (key != null && same && m.playing) heartbeat(now, m.metadata);
-        else if (key == null) status("Running – nothing playing");
-    }
-
-    /** Reports the followed video once it has played long enough, then every minute. */
-    private void heartbeat(long now, MediaMetadata md) {
-        if (now - firstSeen < Settings.MIN_PLAY_MS) {
-            status("Seen: " + title + " (counts after 20 s)");
+        if (key == null) {
+            status("Running – nothing playing");
             return;
         }
-        if (reported && now - lastSent < Settings.HEARTBEAT_MS) return;
+        if (!same) return;
+        // Report the video once it has played long enough; after that every minute while it plays,
+        // and right away when it is paused, plays again or jumps (seeking).
+        boolean due;
+        if (!reported) {
+            due = m.playing && now - firstSeen >= Settings.MIN_PLAY_MS;
+            if (!due && m.playing) status("Seen: " + title + " (counts after 20 s)");
+        } else if (m.playing != sentPlaying) {
+            due = true;
+        } else if (m.playing && now - lastSent >= Settings.HEARTBEAT_MS) {
+            due = true;
+        } else if (m.position >= 0 && sentPosition >= 0) {
+            long expected = sentPosition + (m.playing ? (long) ((now - lastSent) * sentSpeed) : 0);
+            due = Math.abs(m.position - expected) > 4_000;
+        } else {
+            due = false;
+        }
+        if (due) report(now, m.metadata, m.playing, m.position, m.duration, m.speed);
+    }
+
+    /** Sends the followed video: playing or paused, where in it (position -1 = unknown). The
+     *  thumbnail goes along once; afterwards its hash is enough. */
+    private void report(long now, MediaMetadata md, boolean playing, long position, long duration, float speed) {
         JSONObject item = new JSONObject();
         try {
             item.put("title", title);
             item.put("channel", channel);
             item.put("start", startWall);
+            item.put("paused", !playing);
+            if (position >= 0) {
+                item.put("position", position);
+                item.put("duration", duration);
+            }
             if (thumbHash != null) item.put("thumbHash", thumbHash);
             else if (!thumbTried && md != null) {
                 thumbTried = true;
@@ -213,6 +251,9 @@ public class WatchService extends NotificationListenerService {
         }
         lastSent = now;
         reported = true;
+        sentPlaying = playing;
+        sentPosition = position;
+        sentSpeed = speed;
         send(item);
     }
 
@@ -229,7 +270,7 @@ public class WatchService extends NotificationListenerService {
         final String url = settings.url();
         final String token = settings.token();
         final String forKey = key;
-        final String shown = item == null ? null : title;
+        final String shown = item == null ? null : (item.optBoolean("paused") ? "Paused: " : "Watching: ") + title;
         network.execute(() -> {
             try {
                 String hash = Website.send(url, token, item);
@@ -238,7 +279,7 @@ public class WatchService extends NotificationListenerService {
                         if (hash != null) thumbHash = hash;
                         else if (item.has("thumb")) thumbTried = false;
                     }
-                    status(shown != null ? "Watching: " + shown : "Running – nothing playing");
+                    status(shown != null ? shown : "Running – nothing playing");
                 });
             } catch (Exception e) {
                 handler.post(() -> {

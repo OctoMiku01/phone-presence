@@ -5,8 +5,10 @@ Android app that shows on [mikubeam.de](https://mikubeam.de) what I'm watching o
 does for the PC.
 
 It follows the media sessions of the video apps (YouTube, Netflix, Twitch, Crunchyroll, …) and sends
-title, channel and thumbnail to the website (`POST /api/watching`, device `phone`) – once a video has
-played 20 seconds, then every minute, and right away when it stops. Music apps are left out: songs
+title, channel, thumbnail and the position in the video to the website (`POST /api/watching`,
+device `phone`) – once a video has played 20 seconds, then every minute, and right away when it is
+paused, plays again, jumps or stops. The website shows "Watching · 12:34 / 45:00", Discord a
+progress bar (through discord-presence). Music apps are left out: songs
 come from the scrobbler (Pano Scrobbler), and the website hides a video that is the song playing
 right now.
 
