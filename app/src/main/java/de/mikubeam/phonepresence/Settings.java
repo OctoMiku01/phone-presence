@@ -3,17 +3,22 @@ package de.mikubeam.phonepresence;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
-/** The app's settings and the last status line, kept in the app's private storage. */
+/** The app's settings and a few remembered states, kept in the app's private storage. */
 final class Settings {
     static final String DEFAULT_URL = "https://mikubeam.de";
-    /** Video apps whose playback counts as "Watching". Music apps are left out on purpose: songs
-     *  come from the scrobbler (Pano Scrobbler). */
-    static final String DEFAULT_APPS = String.join("\n",
+    /** Known video apps: on by default, and listed in Settings when installed. Music apps are left
+     *  out on purpose: songs come from the scrobbler (Pano Scrobbler). */
+    static final List<String> VIDEO_APPS = Arrays.asList(
             "com.google.android.youtube",
             "app.revanced.android.youtube",
+            "app.morphe.android.youtube",
             "org.schabi.newpipe",
             "com.netflix.mediaclient",
             "tv.twitch.android.app",
@@ -31,41 +36,112 @@ final class Settings {
     static final long HEARTBEAT_MS = 60_000;
 
     private final SharedPreferences prefs;
+    private Set<String> seenCache;
+    private String hideText;
+    private List<String> hideWords;
 
     Settings(Context context) {
         prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
     }
 
+    // ---------- Website ----------
+
     String url() {
         String url = prefs.getString("url", DEFAULT_URL).trim();
         while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
-        return url;
+        return url.isEmpty() ? DEFAULT_URL : url;
     }
 
     String token() { return prefs.getString("token", "").trim(); }
 
-    String appsText() { return prefs.getString("apps", DEFAULT_APPS); }
-
-    Set<String> apps() {
-        Set<String> apps = new HashSet<>();
-        for (String line : appsText().split("[\\s,]+")) if (!line.isEmpty()) apps.add(line);
-        return apps;
-    }
-
-    boolean paused() { return prefs.getBoolean("paused", false); }
-
-    void save(String url, String token, String apps, boolean paused) {
+    void setWebsite(String url, String token) {
         prefs.edit()
                 .putString("url", url.trim().isEmpty() ? DEFAULT_URL : url.trim())
                 .putString("token", token.trim())
-                .putString("apps", apps.trim().isEmpty() ? DEFAULT_APPS : apps.trim())
-                .putBoolean("paused", paused)
                 .apply();
     }
 
+    /** When the website last took an update (ms since 1970), 0 = never. */
+    long lastOk() { return prefs.getLong("lastOk", 0); }
+
+    void setLastOk(long when) { prefs.edit().putLong("lastOk", when).apply(); }
+
+    // ---------- Apps ----------
+
+    /** The apps whose playback counts (package names). Stored one per line, as before v0.4. */
+    Set<String> apps() {
+        Set<String> apps = new HashSet<>();
+        String text = prefs.getString("apps", null);
+        if (text == null) return new HashSet<>(VIDEO_APPS);
+        for (String line : text.split("[\\s,]+")) if (!line.isEmpty()) apps.add(line);
+        return apps;
+    }
+
+    void setApp(String pkg, boolean on) {
+        Set<String> apps = apps();
+        if (on) apps.add(pkg); else apps.remove(pkg);
+        prefs.edit().putString("apps", String.join("\n", apps)).apply();
+    }
+
+    /** Apps seen with a media session (anything that played something), for the list in Settings. */
+    Set<String> seen() {
+        if (seenCache == null) seenCache = new HashSet<>(prefs.getStringSet("seen", new HashSet<>()));
+        return seenCache;
+    }
+
+    void addSeen(String pkg) {
+        if (seen().add(pkg)) prefs.edit().putStringSet("seen", new HashSet<>(seenCache)).apply();
+    }
+
+    // ---------- Sharing and hiding ----------
+
+    boolean paused() { return prefs.getBoolean("paused", false); }
+
+    void setPaused(boolean paused) { prefs.edit().putBoolean("paused", paused).apply(); }
+
+    String hideText() { return prefs.getString("hide", ""); }
+
+    void setHide(String text) { prefs.edit().putString("hide", text.trim()).apply(); }
+
+    /** Whether the title or channel contains a word from the hide list (case doesn't matter). */
+    boolean hidden(String title, String channel) {
+        String text = hideText();
+        if (!text.equals(hideText)) {
+            hideText = text;
+            hideWords = new ArrayList<>();
+            for (String line : text.split("\n")) {
+                String w = line.trim().toLowerCase(Locale.ROOT);
+                if (!w.isEmpty()) hideWords.add(w);
+            }
+        }
+        if (hideWords.isEmpty()) return false;
+        String t = (title + "\n" + channel).toLowerCase(Locale.ROOT);
+        for (String w : hideWords) if (t.contains(w)) return true;
+        return false;
+    }
+
+    /** Whether the Quick Settings tile is added (the tile reports it). */
+    boolean tileAdded() { return prefs.getBoolean("tile", false); }
+
+    void setTileAdded(boolean added) { prefs.edit().putBoolean("tile", added).apply(); }
+
+    /** Android asks for a permission only twice; after that the button opens the settings page. */
+    boolean askedNotifications() { return prefs.getBoolean("askedNotifications", false); }
+
+    void setAskedNotifications() { prefs.edit().putBoolean("askedNotifications", true).apply(); }
+
+    // ---------- Status and updates ----------
+
     String status() { return prefs.getString("status", ""); }
 
-    void setStatus(String status) {
-        prefs.edit().putString("status", status).apply();
+    void setStatus(String status) { prefs.edit().putString("status", status).apply(); }
+
+    /** The newest version on GitHub as last seen ("0.4.0"), and when that was checked. */
+    String latestVersion() { return prefs.getString("latest", ""); }
+
+    long latestCheckedAt() { return prefs.getLong("latestAt", 0); }
+
+    void setLatest(String version, long when) {
+        prefs.edit().putString("latest", version).putLong("latestAt", when).apply();
     }
 }

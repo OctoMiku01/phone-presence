@@ -45,6 +45,37 @@ public class WatchService extends NotificationListenerService {
     /** Whether Android has the listener connected right now (KeepAlive binds it again if not). */
     static volatile boolean connected;
 
+    /** What the main screen shows: the followed video, or null. Same process, so no IPC needed. */
+    static final class Now {
+        String app, title, channel;
+        boolean playing;
+        boolean reported;     // the website shows it (else it counts after 20 s)
+        long position = -1;   // ms at sampledAt, -1 = unknown
+        long duration;
+        float speed = 1f;
+        long sampledAt;       // elapsedRealtime
+        Bitmap thumb;
+
+        /** Where the video is now, counting on from the sample while it plays. */
+        long positionNow() {
+            if (position < 0) return -1;
+            long pos = playing ? position + (long) ((SystemClock.elapsedRealtime() - sampledAt) * speed) : position;
+            return duration > 0 ? Math.min(pos, duration) : pos;
+        }
+    }
+
+    static volatile Now now;
+    private static volatile WatchService instance;
+
+    /** Looks again right away (after Sharing or the app list changed), instead of within 5 s. */
+    static void poke() {
+        WatchService s = instance;
+        if (s != null) s.handler.post(() -> { s.handler.removeCallbacks(s.tick); s.handler.post(s.tick); });
+    }
+    /** The last answer from the website: when it last took an update, and the last error (null = ok). */
+    static volatile long lastOkAt;
+    static volatile String lastError;
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Network requests run one after another, off the main thread. */
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -68,12 +99,16 @@ public class WatchService extends NotificationListenerService {
     private long sentPosition;    // where in the video (-1 = unknown)
     private float sentSpeed;      // and how fast it plays
     private String lastStatus;
+    private Media lastMedia;      // what current() found on the last tick (not an ad)
+    private Bitmap uiThumb;       // the followed video's picture for the main screen
+    private String uiThumbKey;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!running) return;
             try {
                 check();
+                publish();
             } catch (RuntimeException e) {
                 status("Error: " + e.getMessage());
             }
@@ -94,6 +129,7 @@ public class WatchService extends NotificationListenerService {
         sessions.addOnActiveSessionsChangedListener(changed, me, handler);
         running = true;
         connected = true;
+        instance = this;
         lastStatus = null;
         foreground("Running – nothing playing");
         handler.post(tick);
@@ -105,6 +141,8 @@ public class WatchService extends NotificationListenerService {
     public void onListenerDisconnected() {
         running = false;
         connected = false;
+        instance = null;
+        now = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
         // Unbound by the system (not by taking away the access): ask to be bound again.
         KeepAlive.ensure(this);
@@ -141,6 +179,7 @@ public class WatchService extends NotificationListenerService {
         Media paused = null;
         Media shortOne = null;
         for (MediaController c : controllers) {
+            settings.addSeen(c.getPackageName());
             if (!apps.contains(c.getPackageName())) continue;
             MediaMetadata md = c.getMetadata();
             if (md == null) continue;
@@ -154,6 +193,8 @@ public class WatchService extends NotificationListenerService {
             m.channel = text(md, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
             m.playing = s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING;
             m.metadata = md;
+            // On the hide list: as if it weren't there.
+            if (settings.hidden(m.title, m.channel)) continue;
             long length = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
             // Where the video is: the app's last reported position plus the time since, while playing.
             if (length > 0 && state != null && state.getPosition() >= 0) {
@@ -191,6 +232,7 @@ public class WatchService extends NotificationListenerService {
             return;
         }
         Media m = current();
+        lastMedia = m != null && !m.isShort ? m : null;
         long now = SystemClock.elapsedRealtime();
         // An ad or Short in the middle of a video keeps the video going; on its own it is ignored.
         if (m != null && m.isShort) {
@@ -278,6 +320,38 @@ public class WatchService extends NotificationListenerService {
         send(item);
     }
 
+    /** Hands the followed video to the main screen. During an ad the video's last state stays. */
+    private void publish() {
+        if (key == null) {
+            now = null;
+            uiThumb = null;
+            uiThumbKey = null;
+            return;
+        }
+        Media m = lastMedia;
+        if (m == null || !key.equals(m.title + "\n" + m.channel)) {
+            Now old = now;
+            if (old != null) old.reported = reported;
+            return;
+        }
+        if (!key.equals(uiThumbKey)) {
+            uiThumbKey = key;
+            uiThumb = picture(m.metadata, 320);
+        }
+        Now n = new Now();
+        n.app = m.app;
+        n.title = m.title;
+        n.channel = m.channel;
+        n.playing = m.playing;
+        n.reported = reported;
+        n.position = m.position;
+        n.duration = m.duration;
+        n.speed = m.speed;
+        n.sampledAt = SystemClock.elapsedRealtime();
+        n.thumb = uiThumb;
+        now = n;
+    }
+
     private void forget() {
         key = null;
         title = null;
@@ -295,6 +369,9 @@ public class WatchService extends NotificationListenerService {
         network.execute(() -> {
             try {
                 String hash = Website.send(url, token, item);
+                lastOkAt = System.currentTimeMillis();
+                lastError = null;
+                settings.setLastOk(lastOkAt);
                 handler.post(() -> {
                     if (item != null && forKey != null && forKey.equals(key)) {
                         if (hash != null) thumbHash = hash;
@@ -303,6 +380,7 @@ public class WatchService extends NotificationListenerService {
                     status(shown != null ? shown : "Running – nothing playing");
                 });
             } catch (Exception e) {
+                lastError = e.getMessage();
                 handler.post(() -> {
                     // Try again on the next round.
                     if (forKey != null && forKey.equals(key)) lastSent = 0;
@@ -313,16 +391,24 @@ public class WatchService extends NotificationListenerService {
         });
     }
 
-    /** The video's picture, at most 320 px wide, as base64 JPEG; null without one. */
-    private static String thumbnail(MediaMetadata md) {
+    /** The video's picture, at most width px wide; null without one. */
+    private static Bitmap picture(MediaMetadata md, int width) {
+        if (md == null) return null;
         Bitmap b = md.getBitmap(MediaMetadata.METADATA_KEY_ART);
         if (b == null) b = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART);
         if (b == null) b = md.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON);
         if (b == null || b.getWidth() < 8) return null;
-        if (b.getWidth() > 320) {
-            int h = Math.max(1, Math.round(b.getHeight() * 320f / b.getWidth()));
-            b = Bitmap.createScaledBitmap(b, 320, h, true);
+        if (b.getWidth() > width) {
+            int h = Math.max(1, Math.round(b.getHeight() * (float) width / b.getWidth()));
+            b = Bitmap.createScaledBitmap(b, width, h, true);
         }
+        return b;
+    }
+
+    /** The video's picture, at most 320 px wide, as base64 JPEG; null without one. */
+    private static String thumbnail(MediaMetadata md) {
+        Bitmap b = picture(md, 320);
+        if (b == null) return null;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         b.compress(Bitmap.CompressFormat.JPEG, 80, out);
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);

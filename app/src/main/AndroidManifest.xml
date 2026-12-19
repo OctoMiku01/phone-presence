@@ -9,21 +9,50 @@
     <!-- Only to show the quiet status notification; the app never asks for it (Android settings). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Settings lists apps by name and icon; "Add app" offers every app with a launcher icon. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
         android:label="Phone Presence"
-        android:theme="@android:style/Theme.DeviceDefault">
+        android:theme="@style/Theme.PhonePresence">
 
         <activity
             android:name=".MainActivity"
-            android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="Settings"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Quick Settings tile "Sharing". -->
+        <service
+            android:name=".SharingTile"
+            android:exported="true"
+            android:icon="@drawable/ic_status"
+            android:label="Sharing"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
 
         <!-- Reads the media sessions of the video apps. Android only hands them to an app with
              notification access, so this is a notification listener; notifications themselves are

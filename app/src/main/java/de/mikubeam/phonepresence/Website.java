@@ -10,7 +10,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
-/** POST /api/watching on the website, the same request as pc-presence sends. */
+/** Requests to the website (POST /api/watching, the same as pc-presence sends) and to GitHub. */
 final class Website {
     private Website() {}
 
@@ -46,6 +46,44 @@ final class Website {
                 return thumb.isEmpty() || "null".equals(thumb) ? null : thumb;
             } catch (org.json.JSONException e) {
                 return null;
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** Checks address and token without changing anything (GET /api/watching-now). Throws with a
+     *  readable reason when they don't work. */
+    static void test(String url, String token) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url + "/api/watching-now").openConnection();
+        try {
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(15_000);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("User-Agent", "phone-presence");
+            int code = conn.getResponseCode();
+            // The website answers 404 to a wrong token on purpose (it doesn't reveal the address).
+            if (code == 401 || code == 404) throw new IOException("Token not accepted");
+            if (code / 100 != 2) throw new IOException("Website answered " + code);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** GET of a JSON object (for the update check). */
+    static JSONObject getJson(String address) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(address).openConnection();
+        try {
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(15_000);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("User-Agent", "phone-presence");
+            int code = conn.getResponseCode();
+            if (code / 100 != 2) throw new IOException("Answered " + code);
+            try (InputStream in = conn.getInputStream()) {
+                return new JSONObject(read(in));
+            } catch (org.json.JSONException e) {
+                throw new IOException("Unreadable answer");
             }
         } finally {
             conn.disconnect();

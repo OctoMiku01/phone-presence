@@ -10,8 +10,8 @@ android {
         applicationId = "de.mikubeam.phonepresence"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     // Release builds are signed with a fixed key, so later versions install as updates. The key
@@ -41,4 +41,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    // Material 3: cards, switches, text fields and the top bar.
+    implementation "com.google.android.material:material:1.14.0"
 }

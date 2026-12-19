@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material 3 with a Miku-teal palette (seed #39C5BB), dark. -->
+<resources>
+    <style name="Theme.PhonePresence" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#4FDBCE</item>
+        <item name="colorOnPrimary">#003733</item>
+        <item name="colorPrimaryContainer">#00504B</item>
+        <item name="colorOnPrimaryContainer">#70F7EA</item>
+        <item name="colorSecondary">#B1CCC8</item>
+        <item name="colorOnSecondary">#1C3532</item>
+        <item name="colorSecondaryContainer">#324B48</item>
+        <item name="colorOnSecondaryContainer">#CCE8E4</item>
+        <item name="colorTertiary">#AECAE6</item>
+        <item name="colorTertiaryContainer">#2E4961</item>
+        <item name="colorOnTertiaryContainer">#CCE5FF</item>
+        <item name="android:colorBackground">#0E1514</item>
+        <item name="colorSurface">#0E1514</item>
+        <item name="colorOnSurface">#DDE4E2</item>
+        <item name="colorOnSurfaceVariant">#BEC9C6</item>
+        <item name="colorSurfaceContainerLowest">#090F0F</item>
+        <item name="colorSurfaceContainerLow">#161D1C</item>
+        <item name="colorSurfaceContainer">#1A2120</item>
+        <item name="colorSurfaceContainerHigh">#252B2A</item>
+        <item name="colorSurfaceContainerHighest">#2F3635</item>
+        <item name="colorOutline">#899390</item>
+        <item name="colorOutlineVariant">#3F4947</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

@@ -12,16 +12,27 @@ progress bar (through discord-presence). Music apps are left out: songs
 come from the scrobbler (Pano Scrobbler), and the website hides a video that is the song playing
 right now.
 
-Plain Java, no libraries; Android 8.0 or newer.
+Java with Material 3 (Google's Material Components), no other libraries; Android 8.0 or newer.
 
 ## Install
 
 1. Download `phone-presence.apk` from the [latest release](../../releases/latest) on the phone and
    install it (allow installing apps from the browser when asked).
-2. Open **Phone Presence**, tap **Open notification access** and switch it on. Android only shows
-   other apps' playback to apps with this access; the app reads no notifications.
-3. Enter the website's `PRESENCE_TOKEN` and tap **Save**.
-4. The status line shows what it sees ("Watching: …", errors).
+2. Open **Phone Presence** and work through the **Setup** list: notification access (Android only
+   shows other apps' playback to apps with it; the app reads no notifications), the website's
+   `PRESENCE_TOKEN` (Settings → Website, **Test** checks it), battery unrestricted. The status
+   notification and the Quick Settings tile are optional.
+3. The top card shows what is reported right now, with the position in the video, and when the
+   website last took an update.
+
+## Using it
+
+- **Sharing** (switch in the app, or the Quick Settings tile): off = nothing is sent.
+- **Settings → Video apps**: installed video apps and every app seen playing something, by name;
+  **Add app** for any other. Music apps stay off.
+- **Settings → Hide**: a video whose title or channel contains one of these words is never sent.
+- The app looks on GitHub for a newer release (at most every 6 hours, only the public release list)
+  and shows a card with a download link.
 
 ## Staying alive
 
