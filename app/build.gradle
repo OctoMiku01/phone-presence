@@ -1,0 +1,44 @@
+plugins {
+    id "com.android.application"
+}
+
+android {
+    namespace = "de.mikubeam.phonepresence"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "de.mikubeam.phonepresence"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    // Release builds are signed with a fixed key, so later versions install as updates. The key
+    // comes from environment variables (GitHub secrets on the build server, see README); without
+    // them the release build stays unsigned and only the debug build is installable.
+    signingConfigs {
+        release {
+            def store = System.getenv("SIGNING_STORE_FILE")
+            if (store) {
+                storeFile = file(store)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt")
+            if (System.getenv("SIGNING_STORE_FILE")) signingConfig = signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}

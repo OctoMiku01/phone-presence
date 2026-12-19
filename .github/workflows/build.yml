@@ -1,0 +1,54 @@
+# Builds the APK. A pushed tag (v0.1.0, ...) also publishes it as a GitHub release, so the phone can
+# download it from the release page. With the signing secrets set (see README) every build is signed
+# with the same key, so new versions install over the old one.
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Signing key
+        env:
+          SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
+        if: env.SIGNING_KEYSTORE != ''
+        run: |
+          echo "$SIGNING_KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "SIGNING_STORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build
+        env:
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon assembleRelease
+          ls app/build/outputs/apk/release/
+          # Signed: app-release.apk; without the secrets only an unsigned APK comes out.
+          cp app/build/outputs/apk/release/app-release*.apk phone-presence.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: phone-presence
+          path: phone-presence.apk
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" phone-presence.apk --title "$GITHUB_REF_NAME" --notes "Install phone-presence.apk on the phone (allow installing from the browser)."
