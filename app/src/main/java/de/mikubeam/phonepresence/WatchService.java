@@ -1,12 +1,19 @@
 package de.mikubeam.phonepresence;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
 import android.media.session.PlaybackState;
 import android.os.Handler;
+import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.service.notification.NotificationListenerService;
@@ -32,6 +39,11 @@ import java.util.concurrent.Executors;
  */
 public class WatchService extends NotificationListenerService {
     private static final long TICK_MS = 5_000;
+    private static final int NOTIFICATION_ID = 1;
+    private static final String CHANNEL = "status";
+
+    /** Whether Android has the listener connected right now (KeepAlive binds it again if not). */
+    static volatile boolean connected;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     /** Network requests run one after another, off the main thread. */
@@ -81,13 +93,21 @@ public class WatchService extends NotificationListenerService {
         sessions = getSystemService(MediaSessionManager.class);
         sessions.addOnActiveSessionsChangedListener(changed, me, handler);
         running = true;
+        connected = true;
+        lastStatus = null;
+        foreground("Running – nothing playing");
         handler.post(tick);
         status("Running – nothing playing");
+        KeepAlive.ensure(this);
     }
 
     @Override
     public void onListenerDisconnected() {
         running = false;
+        connected = false;
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        // Unbound by the system (not by taking away the access): ask to be bound again.
+        KeepAlive.ensure(this);
         handler.removeCallbacks(tick);
         if (sessions != null) sessions.removeOnActiveSessionsChangedListener(changed);
         if (reported) send(null);
@@ -97,6 +117,7 @@ public class WatchService extends NotificationListenerService {
     @Override
     public void onDestroy() {
         running = false;
+        connected = false;
         handler.removeCallbacks(tick);
         network.shutdown();
         super.onDestroy();
@@ -312,5 +333,38 @@ public class WatchService extends NotificationListenerService {
         if (text.equals(lastStatus)) return;
         lastStatus = text;
         settings.setStatus(DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date()) + "  " + text);
+        if (running) foreground(text);
+    }
+
+    /**
+     * Runs as a foreground service with a quiet status notification, so the phone keeps it alive
+     * like a running music player. Without the notification permission Android hides the
+     * notification (Android 13+) – the service still counts as foreground.
+     */
+    private void foreground(String text) {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "Status", NotificationManager.IMPORTANCE_MIN);
+            channel.setDescription("Shows what Phone Presence reports. Can be turned off; it keeps running.");
+            channel.setShowBadge(false);
+            nm.createNotificationChannel(channel);
+        }
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification n = new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_status)
+                .setContentTitle("Phone Presence")
+                .setContentText(text)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .build();
+        try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            else startForeground(NOTIFICATION_ID, n);
+        } catch (RuntimeException e) {
+            // Not allowed right now (started from the background): it runs on as before.
+        }
     }
 }

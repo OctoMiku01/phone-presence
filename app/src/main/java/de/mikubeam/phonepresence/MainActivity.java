@@ -1,14 +1,11 @@
 package de.mikubeam.phonepresence;
 
 import android.app.Activity;
-import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings.Secure;
-import android.service.notification.NotificationListenerService;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.View;
@@ -111,8 +108,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // After an update Android sometimes doesn't reconnect the listener on its own.
-        if (hasAccess()) NotificationListenerService.requestRebind(new ComponentName(this, WatchService.class));
+        // After an update or a clean-up Android sometimes doesn't reconnect the listener on its own.
+        KeepAlive.ensure(this);
         handler.post(refresh);
     }
 
@@ -131,8 +128,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean hasAccess() {
-        String enabled = Secure.getString(getContentResolver(), "enabled_notification_listeners");
-        return enabled != null && enabled.contains(new ComponentName(this, WatchService.class).flattenToString());
+        return KeepAlive.hasAccess(this);
     }
 
     private TextView label(String text) {

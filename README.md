@@ -23,8 +23,16 @@ Plain Java, no libraries; Android 8.0 or newer.
 3. Enter the website's `PRESENCE_TOKEN` and tap **Save**.
 4. The status line shows what it sees ("Watching: …", errors).
 
-Some phones stop background apps aggressively. If the row stops updating, set Phone Presence to
-"unrestricted" in the app's battery settings.
+## Staying alive
+
+The app runs as a foreground service (like a music player), comes back after a reboot or an update
+of the app, and checks every 15 minutes that Android still has it connected – so clearing the
+recent apps (Xiaomi's clean-up) or a reboot doesn't stop it for long. Its status notification stays
+hidden unless notifications are allowed for the app in Android's settings; then it shows what is
+reported ("Watching: …").
+
+Some phones stop background apps aggressively. If the row still stops updating, set Phone Presence
+to "unrestricted" in the app's battery settings and, on Xiaomi, allow **Autostart**.
 
 ## What counts
 
