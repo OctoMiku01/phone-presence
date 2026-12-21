@@ -23,7 +23,7 @@ import java.security.SecureRandom;
 final class DiscordOAuth {
     static final String REDIRECT_URI = "phonepresence://discord-auth";
     private static final String TOKEN_URL = "https://discord.com/api/v10/oauth2/token";
-    private static final String SCOPE = "identify sdk.social_layer_presence";
+    private static final String SCOPE = "openid sdk.social_layer_presence";
     private static final SecureRandom RNG = new SecureRandom();
 
     private DiscordOAuth() {}
