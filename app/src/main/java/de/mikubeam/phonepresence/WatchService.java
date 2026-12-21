@@ -117,6 +117,7 @@ public class WatchService extends NotificationListenerService {
     private MediaSessionManager sessions;
     private ComponentName me;
     private Settings settings;
+    private DiscordFallbackEngine discordFallback;
     private boolean running;
 
     // The video being followed (main thread only).
@@ -182,6 +183,8 @@ public class WatchService extends NotificationListenerService {
         foreground("Running – nothing playing");
         handler.post(tick);
         status("Running – nothing playing");
+        if (discordFallback == null) discordFallback = new DiscordFallbackEngine(settings);
+        discordFallback.start();
         KeepAlive.ensure(this);
     }
 
@@ -200,6 +203,7 @@ public class WatchService extends NotificationListenerService {
         handler.removeCallbacks(snoozeEnd);
         scheduledSnoozeEnd = 0;
         if (sessions != null) sessions.removeOnActiveSessionsChangedListener(changed);
+        if (discordFallback != null) { discordFallback.stop(); discordFallback = null; }
         if (reported) send(null);
         forget();
     }

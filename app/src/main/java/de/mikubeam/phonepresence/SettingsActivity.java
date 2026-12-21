@@ -50,14 +50,16 @@ public class SettingsActivity extends AppCompatActivity {
     private Settings settings;
     private LinearLayout apps;
     private TextInputEditText url, token, hideInput;
+    private TextInputEditText discordClientId, discordWatchId, discordBotToken, discordUserId;
     private ChipGroup hideChips;
-    private TextView testResult, updateResult, savedIndicator;
-    private MaterialButton test, checkUpdate;
+    private TextView testResult, updateResult, savedIndicator, discordStatus, discordTestResult;
+    private MaterialButton test, checkUpdate, discordOAuthBtn, discordTestBtn;
     private boolean updateFound;
     private String latestVersion = "";
     private String latestApkUrl = "";
     private String lastSavedUrl = "";
     private String lastSavedToken = "";
+    private String lastSavedDiscord = "";
 
     private final Runnable hideSaved = () -> {
         if (savedIndicator == null) return;
@@ -66,6 +68,7 @@ public class SettingsActivity extends AppCompatActivity {
     };
 
     private final Runnable saveWebsiteDebounced = () -> saveWebsite(true);
+    private final Runnable saveDiscordDebounced = () -> saveDiscordCreds(true);
 
     /** An app in the list: package, name, icon. */
     private static final class App {
@@ -125,6 +128,8 @@ public class SettingsActivity extends AppCompatActivity {
         test = findViewById(R.id.test);
         test.setOnClickListener(v -> testWebsite());
 
+        initDiscordSettings();
+
         ((TextView) findViewById(R.id.version)).setText("Version " + Updates.installed(this));
         updateResult = findViewById(R.id.update_result);
         updateResult.setVisibility(View.GONE);
@@ -144,9 +149,17 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        refreshDiscordStatus();
+    }
+
+    @Override
     protected void onPause() {
         handler.removeCallbacks(saveWebsiteDebounced);
+        handler.removeCallbacks(saveDiscordDebounced);
         saveWebsite(false);
+        saveDiscordCreds(false);
         super.onPause();
     }
 
@@ -154,6 +167,7 @@ public class SettingsActivity extends AppCompatActivity {
     protected void onDestroy() {
         handler.removeCallbacks(hideSaved);
         handler.removeCallbacks(saveWebsiteDebounced);
+        handler.removeCallbacks(saveDiscordDebounced);
         super.onDestroy();
     }
 
@@ -411,6 +425,150 @@ public class SettingsActivity extends AppCompatActivity {
                 : icon == 0 ? attr.colorOnSurfaceVariant : attr.colorPrimary);
         view.setTextColor(color);
         if (icon != 0) view.getCompoundDrawablesRelative()[0].mutate().setTint(color);
+    }
+
+    // ---------- Discord Fallback ----------
+
+    private void initDiscordSettings() {
+        discordStatus = findViewById(R.id.discord_status);
+        discordTestResult = findViewById(R.id.discord_test_result);
+        discordClientId = findViewById(R.id.discord_client_id);
+        discordWatchId = findViewById(R.id.discord_watch_id);
+        discordBotToken = findViewById(R.id.discord_bot_token);
+        discordUserId = findViewById(R.id.discord_user_id);
+        discordOAuthBtn = findViewById(R.id.discord_oauth_btn);
+        discordTestBtn = findViewById(R.id.discord_test_btn);
+
+        MaterialAutoCompleteTextView modeBox = findViewById(R.id.discord_mode);
+        modeBox.setSimpleItems(Settings.DISCORD_MODE_NAMES);
+        String curMode = settings.discordMode();
+        int modeIdx = 0;
+        for (int i = 0; i < Settings.DISCORD_MODES.length; i++) {
+            if (Settings.DISCORD_MODES[i].equals(curMode)) modeIdx = i;
+        }
+        modeBox.setText(Settings.DISCORD_MODE_NAMES[modeIdx], false);
+        modeBox.setOnItemClickListener((parent, view, pos, id) -> {
+            settings.setDiscordMode(Settings.DISCORD_MODES[pos]);
+            DiscordFallbackEngine.poke();
+            showSaved();
+            refreshDiscordStatus();
+        });
+
+        MaterialSwitch mSw = findViewById(R.id.discord_music_switch);
+        MaterialSwitch wSw = findViewById(R.id.discord_watching_switch);
+        MaterialSwitch gSw = findViewById(R.id.discord_games_switch);
+        MaterialSwitch sSw = findViewById(R.id.discord_spotify_switch);
+        mSw.setChecked(settings.discordMusicEnabled());
+        wSw.setChecked(settings.discordWatchingEnabled());
+        gSw.setChecked(settings.discordGamesEnabled());
+        sSw.setChecked(settings.discordSpotifyStepAside());
+        mSw.setOnCheckedChangeListener((v, on) -> { settings.setDiscordMusicEnabled(on); DiscordFallbackEngine.poke(); showSaved(); });
+        wSw.setOnCheckedChangeListener((v, on) -> { settings.setDiscordWatchingEnabled(on); DiscordFallbackEngine.poke(); showSaved(); });
+        gSw.setOnCheckedChangeListener((v, on) -> { settings.setDiscordGamesEnabled(on); DiscordFallbackEngine.poke(); showSaved(); });
+        sSw.setOnCheckedChangeListener((v, on) -> { settings.setDiscordSpotifyStepAside(on); DiscordFallbackEngine.poke(); showSaved(); });
+
+        String cId = settings.discordClientId();
+        String wId = settings.discordWatchingClientId();
+        String bot = settings.discordBotToken();
+        String uid = settings.discordUserId();
+        discordClientId.setText(cId);
+        discordWatchId.setText(wId);
+        discordBotToken.setText(bot);
+        discordUserId.setText(uid);
+        lastSavedDiscord = cId + "\n" + wId + "\n" + bot + "\n" + uid;
+
+        TextWatcher watcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                handler.removeCallbacks(saveDiscordDebounced);
+                handler.postDelayed(saveDiscordDebounced, 700);
+            }
+        };
+        discordClientId.addTextChangedListener(watcher);
+        discordWatchId.addTextChangedListener(watcher);
+        discordBotToken.addTextChangedListener(watcher);
+        discordUserId.addTextChangedListener(watcher);
+
+        discordOAuthBtn.setOnClickListener(v -> {
+            handler.removeCallbacks(saveDiscordDebounced);
+            saveDiscordCreds(false);
+            if (settings.discordOAuthConnected()) {
+                settings.clearDiscordOAuthTokens();
+                DiscordFallbackEngine.poke();
+                refreshDiscordStatus();
+                result(discordTestResult, R.drawable.ic_check_circle, "Disconnected Discord OAuth2");
+                return;
+            }
+            String appId = settings.discordClientId();
+            if (appId.isEmpty()) appId = settings.discordWatchingClientId();
+            if (appId.isEmpty()) {
+                result(discordTestResult, R.drawable.ic_error, "Enter Music (or Watching) Client ID first");
+                return;
+            }
+            try {
+                String authUrl = DiscordOAuth.startAuth(settings, appId);
+                Ui.openLink(this, authUrl);
+            } catch (Exception e) {
+                result(discordTestResult, R.drawable.ic_error, "Could not start Discord login: " + e.getMessage());
+            }
+        });
+
+        discordTestBtn.setOnClickListener(v -> {
+            handler.removeCallbacks(saveDiscordDebounced);
+            saveDiscordCreds(true);
+            String c = settings.discordClientId();
+            String w = settings.discordWatchingClientId();
+            String b = settings.discordBotToken();
+            discordTestBtn.setEnabled(false);
+            result(discordTestResult, 0, "Testing Discord…");
+            new Thread(() -> {
+                String msg;
+                boolean ok;
+                try {
+                    msg = DiscordSite.testDiscord(c, w, b);
+                    ok = true;
+                } catch (Exception e) {
+                    msg = e.getMessage() != null ? e.getMessage() : "Discord check failed";
+                    ok = false;
+                }
+                String fMsg = msg;
+                boolean fOk = ok;
+                runOnUiThread(() -> {
+                    discordTestBtn.setEnabled(true);
+                    result(discordTestResult, fOk ? R.drawable.ic_check_circle : R.drawable.ic_error, fMsg);
+                });
+            }).start();
+        });
+
+        refreshDiscordStatus();
+    }
+
+    private void saveDiscordCreds(boolean feedback) {
+        String c = text(discordClientId).trim();
+        String w = text(discordWatchId).trim();
+        String b = text(discordBotToken).trim();
+        String u = text(discordUserId).trim();
+        String sig = c + "\n" + w + "\n" + b + "\n" + u;
+        if (sig.equals(lastSavedDiscord)) return;
+        lastSavedDiscord = sig;
+        settings.setDiscordCredentials(c, w, b, u);
+        DiscordFallbackEngine.poke();
+        if (feedback) showSaved();
+        refreshDiscordStatus();
+    }
+
+    private void refreshDiscordStatus() {
+        if (discordStatus == null || discordOAuthBtn == null) return;
+        String oauth = settings.discordOAuthConnected() ? "OAuth2 connected" : "OAuth2 not connected";
+        String summary = DiscordFallbackEngine.statusSummary;
+        String err = DiscordFallbackEngine.lastError;
+        String line = "Status: " + summary + " · " + oauth;
+        if (err != null && !err.isEmpty() && !summary.contains(err)) {
+            line += " (" + err + ")";
+        }
+        discordStatus.setText(line);
+        discordOAuthBtn.setText(settings.discordOAuthConnected() ? "Disconnect Discord" : "Connect Discord");
     }
 
     // ---------- Updates ----------

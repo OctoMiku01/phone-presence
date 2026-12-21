@@ -258,12 +258,26 @@ public class MainActivity extends AppCompatActivity {
     private void handleDeepLink(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         Uri data = intent.getData();
-        if (data == null || !"phonepresence".equals(data.getScheme()) || !"setup".equals(data.getHost())) return;
+        if (data == null || !"phonepresence".equals(data.getScheme())) return;
+        String hostName = data.getHost();
+        if ("discord-auth".equals(hostName)) {
+            handleDiscordOAuthCallback(data);
+            return;
+        }
+        if (!"setup".equals(hostName)) return;
         String urlParam = data.getQueryParameter("url");
         String tokenParam = data.getQueryParameter("token");
+        String dClientId = data.getQueryParameter("discordClientId");
+        String dWatchId = data.getQueryParameter("discordWatchingClientId");
+        String dBot = data.getQueryParameter("discordBotToken");
+        String dUser = data.getQueryParameter("discordUserId");
+        boolean hasDiscord = (dClientId != null && !dClientId.trim().isEmpty())
+                || (dWatchId != null && !dWatchId.trim().isEmpty())
+                || (dBot != null && !dBot.trim().isEmpty())
+                || (dUser != null && !dUser.trim().isEmpty());
         // Clear so rotating the screen doesn't re-open the dialog.
         setIntent(new Intent(Intent.ACTION_MAIN));
-        if (tokenParam == null || tokenParam.trim().isEmpty()) {
+        if ((tokenParam == null || tokenParam.trim().isEmpty()) && !hasDiscord) {
             Snackbar.make(findViewById(R.id.content), "Setup link is missing a token", Snackbar.LENGTH_LONG).show();
             return;
         }
@@ -275,21 +289,69 @@ public class MainActivity extends AppCompatActivity {
             Snackbar.make(findViewById(R.id.content), "Setup link has an invalid website address", Snackbar.LENGTH_LONG).show();
             return;
         }
-        String cleanToken = tokenParam.trim();
-        String msg = "Save website settings?\n\nHost: " + host + "\nToken: " + Ui.maskToken(cleanToken);
+        String cleanToken = tokenParam == null ? "" : tokenParam.trim();
+        StringBuilder msg = new StringBuilder();
+        if (!cleanToken.isEmpty()) {
+            msg.append("Save website settings?\n\nHost: ").append(host).append("\nToken: ").append(Ui.maskToken(cleanToken));
+        } else {
+            msg.append("Save Discord fallback settings?");
+        }
+        if (hasDiscord) {
+            msg.append("\n\nAlso import Discord fallback credentials (stored locally on this phone).");
+        }
         new MaterialAlertDialogBuilder(this)
-                .setTitle("Import website setup")
-                .setMessage(msg)
+                .setTitle(hasDiscord && cleanToken.isEmpty() ? "Import Discord setup" : "Import setup")
+                .setMessage(msg.toString())
                 .setPositiveButton("Save", (d, w) -> {
-                    settings.setWebsite(targetUrl, cleanToken);
-                    WatchService.lastError = null;
-                    WatchService.poke();
+                    if (!cleanToken.isEmpty()) {
+                        settings.setWebsite(targetUrl, cleanToken);
+                        WatchService.lastError = null;
+                        WatchService.poke();
+                    }
+                    if (hasDiscord) {
+                        settings.setDiscordCredentials(
+                                dClientId != null ? dClientId : settings.discordClientId(),
+                                dWatchId != null ? dWatchId : settings.discordWatchingClientId(),
+                                dBot != null ? dBot : settings.discordBotToken(),
+                                dUser != null ? dUser : settings.discordUserId());
+                        DiscordFallbackEngine.poke();
+                    }
                     setupShown = "";
                     render();
-                    Snackbar.make(findViewById(R.id.content), "Website settings saved for " + host, Snackbar.LENGTH_SHORT).show();
+                    Snackbar.make(findViewById(R.id.content), "Settings saved", Snackbar.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void handleDiscordOAuthCallback(Uri data) {
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        String err = data.getQueryParameter("error");
+        if (err != null && !err.isEmpty()) {
+            Snackbar.make(findViewById(R.id.content), "Discord login cancelled: " + err, Snackbar.LENGTH_LONG).show();
+            return;
+        }
+        String code = data.getQueryParameter("code");
+        String state = data.getQueryParameter("state");
+        if (code == null || code.isEmpty() || state == null || state.isEmpty()) {
+            Snackbar.make(findViewById(R.id.content), "Invalid Discord login callback", Snackbar.LENGTH_LONG).show();
+            return;
+        }
+        Snackbar.make(findViewById(R.id.content), "Connecting Discord…", Snackbar.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String error = null;
+            try {
+                DiscordOAuth.exchangeCode(settings, code, state);
+                DiscordFallbackEngine.poke();
+            } catch (Exception e) {
+                error = e.getMessage() != null ? e.getMessage() : "Discord OAuth failed";
+            }
+            String finalError = error;
+            runOnUiThread(() -> Snackbar.make(
+                    findViewById(R.id.content),
+                    finalError == null ? "Discord connected for fallback" : "Discord login failed: " + finalError,
+                    Snackbar.LENGTH_LONG).show());
+        }).start();
     }
 
     // ---------- Snooze & Quick-Hide ----------

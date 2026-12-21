@@ -258,4 +258,90 @@ final class Settings {
                 .putLong("latestAt", when)
                 .apply();
     }
+
+    // ---------- Discord fallback (local only) ----------
+
+    static final String[] DISCORD_MODES = { "auto", "force", "off" };
+    static final String[] DISCORD_MODE_NAMES = { "Auto", "Force On", "Off" };
+
+    String discordMode() {
+        String m = prefs.getString("discordMode", "auto").trim().toLowerCase(Locale.ROOT);
+        if ("force".equals(m) || "off".equals(m)) return m;
+        return "auto";
+    }
+
+    void setDiscordMode(String mode) {
+        prefs.edit().putString("discordMode", mode == null ? "auto" : mode.trim().toLowerCase(Locale.ROOT)).apply();
+    }
+
+    String discordClientId() { return prefs.getString("discordClientId", "").trim(); }
+    String discordWatchingClientId() { return prefs.getString("discordWatchingClientId", "").trim(); }
+    String discordBotToken() { return prefs.getString("discordBotToken", "").trim(); }
+    String discordUserId() { return prefs.getString("discordUserId", "").trim(); }
+
+    void setDiscordCredentials(String clientId, String watchingClientId, String botToken, String userId) {
+        prefs.edit()
+                .putString("discordClientId", clientId == null ? "" : clientId.trim())
+                .putString("discordWatchingClientId", watchingClientId == null ? "" : watchingClientId.trim())
+                .putString("discordBotToken", botToken == null ? "" : botToken.trim())
+                .putString("discordUserId", userId == null ? "" : userId.trim())
+                .apply();
+    }
+
+    boolean discordMusicEnabled() { return prefs.getBoolean("discordMusic", true); }
+    boolean discordWatchingEnabled() { return prefs.getBoolean("discordWatching", true); }
+    boolean discordGamesEnabled() { return prefs.getBoolean("discordGames", true); }
+    boolean discordSpotifyStepAside() { return prefs.getBoolean("discordSpotifyStepAside", true); }
+
+    void setDiscordMusicEnabled(boolean on) { prefs.edit().putBoolean("discordMusic", on).apply(); }
+    void setDiscordWatchingEnabled(boolean on) { prefs.edit().putBoolean("discordWatching", on).apply(); }
+    void setDiscordGamesEnabled(boolean on) { prefs.edit().putBoolean("discordGames", on).apply(); }
+    void setDiscordSpotifyStepAside(boolean on) { prefs.edit().putBoolean("discordSpotifyStepAside", on).apply(); }
+
+    String discordAccessToken() { return prefs.getString("discordAccessToken", ""); }
+    String discordRefreshToken() { return prefs.getString("discordRefreshToken", ""); }
+    long discordTokenExpiresAt() { return prefs.getLong("discordTokenExpiresAt", 0); }
+    String discordOAuthClientId() {
+        String id = prefs.getString("discordOAuthClientId", "").trim();
+        return id.isEmpty() ? discordClientId() : id;
+    }
+
+    void setDiscordOAuthTokens(String clientId, String accessToken, String refreshToken, long expiresAtMs) {
+        prefs.edit()
+                .putString("discordOAuthClientId", clientId == null ? "" : clientId.trim())
+                .putString("discordAccessToken", accessToken == null ? "" : accessToken)
+                .putString("discordRefreshToken", refreshToken == null ? "" : refreshToken)
+                .putLong("discordTokenExpiresAt", expiresAtMs)
+                .apply();
+    }
+
+    void clearDiscordOAuthTokens() {
+        prefs.edit()
+                .remove("discordAccessToken")
+                .remove("discordRefreshToken")
+                .remove("discordTokenExpiresAt")
+                .remove("discordPkceVerifier")
+                .remove("discordPkceState")
+                .apply();
+    }
+
+    void setDiscordPkce(String verifier, String state, String clientId) {
+        prefs.edit()
+                .putString("discordPkceVerifier", verifier)
+                .putString("discordPkceState", state)
+                .putString("discordOAuthClientId", clientId)
+                .apply();
+    }
+
+    String discordPkceVerifier() { return prefs.getString("discordPkceVerifier", ""); }
+    String discordPkceState() { return prefs.getString("discordPkceState", ""); }
+
+    boolean discordOAuthConnected() {
+        return !discordAccessToken().isEmpty() || !discordRefreshToken().isEmpty();
+    }
+
+    boolean discordMusicConfigured() { return !discordClientId().isEmpty() && discordOAuthConnected(); }
+    boolean discordWatchingConfigured() { return !discordWatchingClientId().isEmpty() && discordOAuthConnected(); }
+    boolean discordGamesConfigured() { return !discordBotToken().isEmpty() && !discordUserId().isEmpty(); }
+    boolean discordAnyConfigured() { return discordMusicConfigured() || discordWatchingConfigured() || discordGamesConfigured(); }
 }
