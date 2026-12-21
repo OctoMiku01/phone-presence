@@ -39,6 +39,7 @@ import java.util.concurrent.Executors;
  */
 public class WatchService extends NotificationListenerService {
     private static final long TICK_MS = 5_000;
+    private static final long[] BACKOFF_MS = { 10_000, 30_000, 60_000, 120_000, 300_000 };
     private static final int NOTIFICATION_ID = 1;
     private static final String CHANNEL = "status";
 
@@ -50,6 +51,7 @@ public class WatchService extends NotificationListenerService {
         String app, title, channel;
         boolean playing;
         boolean reported;     // the website shows it (else it counts after 20 s)
+        long firstSeen;       // elapsedRealtime when first seen playing
         long position = -1;   // ms at sampledAt, -1 = unknown
         long duration;
         float speed = 1f;
@@ -65,12 +67,45 @@ public class WatchService extends NotificationListenerService {
     }
 
     static volatile Now now;
+    /** When a playing video is ignored because of a hide rule (and nothing else plays). */
+    static volatile String hiddenRule;
+    static volatile String hiddenApp;
+    /** When another device (e.g. "pc") is currently the active device shown on the website. */
+    static volatile String otherDevice;
+    static volatile String otherDeviceTitle;
+    static volatile boolean otherDevicePaused;
     private static volatile WatchService instance;
 
-    /** Looks again right away (after Sharing or the app list changed), instead of within 5 s. */
+    /** Updates tracked other-device state. Null or "phone" clears it. */
+    static void updateOtherDevice(String activeDevice, String title, Boolean paused) {
+        if (activeDevice == null || activeDevice.isEmpty() || "phone".equalsIgnoreCase(activeDevice)) {
+            otherDevice = null;
+            otherDeviceTitle = null;
+            otherDevicePaused = false;
+            return;
+        }
+        boolean sameDevice = activeDevice.equalsIgnoreCase(otherDevice);
+        otherDevice = activeDevice;
+        if (title != null) {
+            String trimmed = title.trim();
+            otherDeviceTitle = trimmed.isEmpty() ? null : trimmed;
+        } else if (!sameDevice) {
+            otherDeviceTitle = null;
+        }
+        otherDevicePaused = paused != null && paused;
+    }
+
+    /** Looks again right away (after Sharing, settings, or test changed), resetting retry backoff. */
     static void poke() {
         WatchService s = instance;
-        if (s != null) s.handler.post(() -> { s.handler.removeCallbacks(s.tick); s.handler.post(s.tick); });
+        if (s != null) {
+            s.handler.post(() -> {
+                s.failCount = 0;
+                s.nextRetryAt = 0;
+                s.handler.removeCallbacks(s.tick);
+                s.handler.post(s.tick);
+            });
+        }
     }
     /** The last answer from the website: when it last took an update, and the last error (null = ok). */
     static volatile long lastOkAt;
@@ -99,6 +134,10 @@ public class WatchService extends NotificationListenerService {
     private boolean sentPlaying;  // what the website was told last: playing or paused,
     private long sentPosition;    // where in the video (-1 = unknown)
     private float sentSpeed;      // and how fast it plays
+    private long lastDuration;    // duration of the followed video (0 = unknown), for ad/Short extrapolation
+    private int failCount;        // consecutive send errors for backoff
+    private long nextRetryAt;     // elapsedRealtime before which failed sends are not retried
+    private long scheduledSnoozeEnd;
     private String lastStatus;
     private Media lastMedia;      // what current() found on the last tick (not an ad)
     private Bitmap uiThumb;       // the followed video's picture for the main screen
@@ -115,6 +154,14 @@ public class WatchService extends NotificationListenerService {
             }
             handler.postDelayed(this, TICK_MS);
         }
+    };
+
+    private final Runnable snoozeEnd = () -> {
+        scheduledSnoozeEnd = 0;
+        if (!running) return;
+        if (settings.clearExpiredSnooze()) SharingTile.refresh(this);
+        handler.removeCallbacks(tick);
+        handler.post(tick);
     };
 
     private final MediaSessionManager.OnActiveSessionsChangedListener changed = controllers -> {
@@ -144,10 +191,14 @@ public class WatchService extends NotificationListenerService {
         connected = false;
         instance = null;
         now = null;
+        hiddenRule = null;
+        hiddenApp = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
         // Unbound by the system (not by taking away the access): ask to be bound again.
         KeepAlive.ensure(this);
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(snoozeEnd);
+        scheduledSnoozeEnd = 0;
         if (sessions != null) sessions.removeOnActiveSessionsChangedListener(changed);
         if (reported) send(null);
         forget();
@@ -158,6 +209,7 @@ public class WatchService extends NotificationListenerService {
         running = false;
         connected = false;
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(snoozeEnd);
         network.shutdown();
         super.onDestroy();
     }
@@ -179,6 +231,8 @@ public class WatchService extends NotificationListenerService {
         Set<String> apps = settings.apps();
         Media paused = null;
         Media shortOne = null;
+        String hitRule = null;
+        String hitApp = null;
         for (MediaController c : controllers) {
             settings.addSeen(c.getPackageName());
             if (!apps.contains(c.getPackageName())) continue;
@@ -194,8 +248,15 @@ public class WatchService extends NotificationListenerService {
             m.channel = text(md, MediaMetadata.METADATA_KEY_ARTIST, MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
             m.playing = s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING;
             m.metadata = md;
-            // On the hide list: as if it weren't there.
-            if (settings.hidden(m.title, m.channel)) continue;
+            // On the hide list: as if it weren't there (remember rule for status line).
+            String rule = settings.hiddenMatch(m.title, m.channel);
+            if (rule != null) {
+                if (m.playing && hitRule == null) {
+                    hitRule = rule;
+                    hitApp = m.app;
+                }
+                continue;
+            }
             long length = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
             // Where the video is: the app's last reported position plus the time since, while playing.
             if (length > 0 && state != null && state.getPosition() >= 0) {
@@ -211,10 +272,26 @@ public class WatchService extends NotificationListenerService {
                 if (m.playing && shortOne == null) { m.isShort = true; shortOne = m; }
                 continue;
             }
-            if (m.playing) return m;
+            if (m.playing) {
+                hiddenRule = null;
+                hiddenApp = null;
+                return m;
+            }
             if (paused == null) paused = m;
         }
-        return shortOne != null ? shortOne : paused;
+        if (shortOne != null) {
+            hiddenRule = hitRule;
+            hiddenApp = hitApp;
+            return shortOne;
+        }
+        if (paused != null) {
+            hiddenRule = hitRule;
+            hiddenApp = hitApp;
+            return paused;
+        }
+        hiddenRule = hitRule;
+        hiddenApp = hitApp;
+        return null;
     }
 
     private static String text(MediaMetadata md, String... keys) {
@@ -226,10 +303,31 @@ public class WatchService extends NotificationListenerService {
     }
 
     private void check() {
-        if (settings.paused() || settings.token().isEmpty()) {
+        if (settings.clearExpiredSnooze()) {
+            SharingTile.refresh(this);
+        }
+        long snoozeUntil = settings.snoozeUntil();
+        boolean snoozed = !settings.paused() && snoozeUntil > System.currentTimeMillis();
+        if (snoozed) {
+            if (scheduledSnoozeEnd != snoozeUntil) {
+                handler.removeCallbacks(snoozeEnd);
+                scheduledSnoozeEnd = snoozeUntil;
+                long delay = Math.max(1_000, snoozeUntil - System.currentTimeMillis() + 250);
+                handler.postDelayed(snoozeEnd, delay);
+            }
+        } else if (scheduledSnoozeEnd != 0) {
+            handler.removeCallbacks(snoozeEnd);
+            scheduledSnoozeEnd = 0;
+        }
+
+        if (settings.isPausedOrSnoozed() || settings.token().isEmpty()) {
+            hiddenRule = null;
+            hiddenApp = null;
             if (reported) send(null);
             forget();
-            status(settings.token().isEmpty() ? "No token set" : "Paused");
+            if (settings.token().isEmpty()) status("No token set");
+            else if (settings.paused()) status("Paused");
+            else status("Snoozed until " + Ui.timeOfDay(snoozeUntil));
             return;
         }
         Media m = current();
@@ -242,7 +340,16 @@ public class WatchService extends NotificationListenerService {
             } else {
                 lastPlaying = now;
                 lastSeen = now;
-                if (reported && now - lastSent >= Settings.HEARTBEAT_MS) report(now, null, true, -1, 0, 1f);
+                boolean hbDue = failCount > 0 ? now >= nextRetryAt : now - lastSent >= Settings.HEARTBEAT_MS;
+                if (reported && hbDue) {
+                    // Extrapolate previous video's position so seek right after an ad/Short is still detected.
+                    long pos = sentPosition;
+                    if (pos >= 0) {
+                        pos += (long) ((now - lastSent) * sentSpeed);
+                        if (lastDuration > 0) pos = Math.min(pos, lastDuration);
+                    }
+                    report(now, null, true, pos, pos >= 0 ? lastDuration : 0, sentSpeed > 0 ? sentSpeed : 1f);
+                }
                 return;
             }
         }
@@ -256,10 +363,14 @@ public class WatchService extends NotificationListenerService {
             firstSeen = now;
             lastPlaying = now;
             lastSeen = now;
+            lastDuration = m.duration;
             thumbHash = null;
             thumbTried = false;
+            failCount = 0;
+            nextRetryAt = 0;
         } else if (m != null && k.equals(key)) {
             lastSeen = now;
+            lastDuration = m.duration;
             if (m.playing) lastPlaying = now;
         }
         // Stopped: gone from the media controls for a minute (another video only counts once it
@@ -275,7 +386,8 @@ public class WatchService extends NotificationListenerService {
             return;
         }
         if (key == null) {
-            status("Running – nothing playing");
+            if (hiddenRule != null) status("Hidden by rule: \"" + hiddenRule + "\"");
+            else status("Running – nothing playing");
             return;
         }
         if (!same) return;
@@ -285,6 +397,8 @@ public class WatchService extends NotificationListenerService {
         if (!reported) {
             due = m.playing && now - firstSeen >= Settings.MIN_PLAY_MS;
             if (!due && m.playing) status("Seen: " + title + " (counts after 20 s)");
+        } else if (failCount > 0) {
+            due = now >= nextRetryAt;
         } else if (m.playing != sentPlaying) {
             due = true;
         } else if (now - lastSent >= Settings.HEARTBEAT_MS) {
@@ -295,6 +409,7 @@ public class WatchService extends NotificationListenerService {
         } else {
             due = false;
         }
+        if (due && failCount > 0 && now < nextRetryAt) due = false;
         if (due) report(now, m.metadata, m.playing, m.position, m.duration, m.speed);
     }
 
@@ -352,6 +467,7 @@ public class WatchService extends NotificationListenerService {
         n.channel = m.channel;
         n.playing = m.playing;
         n.reported = reported;
+        n.firstSeen = firstSeen;
         n.position = m.position;
         n.duration = m.duration;
         n.speed = m.speed;
@@ -366,6 +482,9 @@ public class WatchService extends NotificationListenerService {
         channel = null;
         thumbHash = null;
         reported = false;
+        lastDuration = 0;
+        failCount = 0;
+        nextRetryAt = 0;
     }
 
     /** Sends in the background; the answer (thumbnail hash) comes back to the main thread. */
@@ -376,11 +495,17 @@ public class WatchService extends NotificationListenerService {
         final String shown = item == null ? null : (item.optBoolean("paused") ? "Paused: " : "Watching: ") + title;
         network.execute(() -> {
             try {
-                String hash = Website.send(url, token, item);
+                Website.SendResult res = Website.send(url, token, item);
+                if (res.hasActiveDevice) {
+                    updateOtherDevice(res.activeDevice, null, res.activePaused);
+                }
+                String hash = res.thumb;
                 lastOkAt = System.currentTimeMillis();
                 lastError = null;
                 settings.setLastOk(lastOkAt);
                 handler.post(() -> {
+                    failCount = 0;
+                    nextRetryAt = 0;
                     if (item != null && forKey != null && forKey.equals(key)) {
                         if (hash != null) thumbHash = hash;
                         else if (item.has("thumb")) thumbTried = false;
@@ -390,8 +515,11 @@ public class WatchService extends NotificationListenerService {
             } catch (Exception e) {
                 lastError = e.getMessage();
                 handler.post(() -> {
-                    // Try again on the next round.
-                    if (forKey != null && forKey.equals(key)) lastSent = 0;
+                    if (forKey != null && forKey.equals(key)) {
+                        failCount++;
+                        long delay = BACKOFF_MS[Math.min(failCount - 1, BACKOFF_MS.length - 1)];
+                        nextRetryAt = SystemClock.elapsedRealtime() + delay;
+                    }
                     if (item != null && item.has("thumb")) thumbTried = false;
                     status("Error: " + e.getMessage());
                 });
@@ -426,7 +554,9 @@ public class WatchService extends NotificationListenerService {
     private void status(String text) {
         if (text.equals(lastStatus)) return;
         lastStatus = text;
-        settings.setStatus(DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date()) + "  " + text);
+        String entry = DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date()) + "  " + text;
+        settings.setStatus(entry);
+        settings.appendStatusLog(entry);
         if (running) foreground(text);
     }
 

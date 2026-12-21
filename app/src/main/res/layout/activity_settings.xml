@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Settings: which apps count, the website, the hide list and the version. Saved as you go. -->
+<!-- Settings: which apps count, the website, the hide list (as chips) and the version. Saved as you go. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/root"
@@ -13,7 +13,24 @@
         android:layout_height="?attr/actionBarSize"
         app:navigationContentDescription="Back"
         app:navigationIcon="@drawable/ic_arrow_back"
-        app:title="Settings" />
+        app:title="Settings">
+
+        <TextView
+            android:id="@+id/saved_indicator"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end|center_vertical"
+            android:layout_marginEnd="16dp"
+            android:alpha="0"
+            android:drawablePadding="4dp"
+            android:gravity="center_vertical"
+            android:text="Saved"
+            android:textAppearance="?attr/textAppearanceLabelMedium"
+            android:textColor="?attr/colorPrimary"
+            android:visibility="gone"
+            app:drawableStartCompat="@drawable/ic_check_circle"
+            app:drawableTint="?attr/colorPrimary" />
+    </com.google.android.material.appbar.MaterialToolbar>
 
     <androidx.core.widget.NestedScrollView
         android:id="@+id/scroll"
@@ -127,6 +144,10 @@
                             android:layout_height="wrap_content"
                             android:text="Test" />
                     </LinearLayout>
+
+                    <TextView
+                        style="@style/Hint"
+                        android:text="Tip: you can also scan the setup QR code in /admin on your website." />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -161,7 +182,7 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Hide list -->
+            <!-- Hide list (removable chips) -->
             <com.google.android.material.card.MaterialCardView style="@style/Card">
 
                 <LinearLayout
@@ -173,20 +194,44 @@
                         style="@style/CardLabel"
                         android:text="Hide" />
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    <com.google.android.material.chip.ChipGroup
+                        android:id="@+id/hide_chips"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:hint="Words or channels, one per line">
+                        android:layout_marginBottom="8dp"
+                        app:chipSpacingHorizontal="6dp"
+                        app:chipSpacingVertical="4dp" />
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/hide"
-                            android:layout_width="match_parent"
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="0dp"
                             android:layout_height="wrap_content"
-                            android:gravity="top"
-                            android:inputType="textMultiLine|textNoSuggestions"
-                            android:minLines="3" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:hint="Add word or channel">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/hide_input"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:imeOptions="actionDone"
+                                android:inputType="text|textNoSuggestions"
+                                android:maxLines="1" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/hide_add"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Add" />
+                    </LinearLayout>
 
                     <TextView
                         style="@style/Hint"

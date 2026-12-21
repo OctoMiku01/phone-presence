@@ -22,24 +22,41 @@ public class SharingTile extends TileService {
 
     @Override
     public void onStartListening() {
-        show();
+        Settings settings = new Settings(this);
+        if (settings.clearExpiredSnooze()) WatchService.poke();
+        show(settings);
     }
 
     @Override
     public void onClick() {
         Settings settings = new Settings(this);
-        settings.setPaused(!settings.paused());
+        settings.clearExpiredSnooze();
+        long until = settings.snoozeUntil();
+        if (until > System.currentTimeMillis()) {
+            // Tapping while snoozed clears the snooze and resumes sharing.
+            settings.setSnoozeUntil(0);
+            settings.setPaused(false);
+        } else {
+            settings.setSnoozeUntil(0);
+            settings.setPaused(!settings.paused());
+        }
         WatchService.poke();
-        show();
+        show(settings);
     }
 
-    private void show() {
+    private void show(Settings settings) {
         Tile tile = getQsTile();
         if (tile == null) return;
-        boolean on = !new Settings(this).paused();
+        boolean paused = settings.paused();
+        long snoozeUntil = settings.snoozeUntil();
+        boolean snoozed = !paused && snoozeUntil > System.currentTimeMillis();
+        boolean on = !paused && !snoozed;
         tile.setState(on ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         tile.setLabel("Sharing");
-        if (Build.VERSION.SDK_INT >= 29) tile.setSubtitle(on ? "Videos shown" : "Off");
+        if (Build.VERSION.SDK_INT >= 29) {
+            if (snoozed) tile.setSubtitle("Until " + Ui.timeOfDay(snoozeUntil));
+            else tile.setSubtitle(on ? "Videos shown" : "Off");
+        }
         tile.setIcon(Icon.createWithResource(this, R.drawable.ic_status));
         tile.updateTile();
     }

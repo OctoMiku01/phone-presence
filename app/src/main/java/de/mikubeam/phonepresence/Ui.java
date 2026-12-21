@@ -15,7 +15,9 @@ import androidx.core.view.WindowInsetsCompat;
 import com.google.android.material.color.MaterialColors;
 
 import java.text.DateFormat;
+import java.util.Calendar;
 import java.util.Date;
+import java.util.Locale;
 
 /** Small things both screens need. */
 final class Ui {
@@ -56,8 +58,51 @@ final class Ui {
         long h = s / 3600;
         long m = (s % 3600) / 60;
         long sec = s % 60;
-        return h > 0 ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, sec)
-                : String.format(java.util.Locale.ROOT, "%d:%02d", m, sec);
+        return h > 0 ? String.format(Locale.ROOT, "%d:%02d:%02d", h, m, sec)
+                : String.format(Locale.ROOT, "%d:%02d", m, sec);
+    }
+
+    /** Local time of day, e.g. "14:30" or "2:30 PM". */
+    static String timeOfDay(long epochMs) {
+        return DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(epochMs));
+    }
+
+    /** Human-readable pause duration for the footer hint. */
+    static String pauseHint(long pauseMs) {
+        if (pauseMs <= 0) return "stays paused until closed";
+        long mins = Math.max(1, Math.round(pauseMs / 60_000.0));
+        if (mins % 60 == 0) {
+            long h = mins / 60;
+            return "stays paused for " + h + (h == 1 ? " hour" : " hours");
+        }
+        return "stays paused for " + mins + " min";
+    }
+
+    /** Compact playback speed badge, e.g. "1.5×", "2×". */
+    static String formatSpeed(float speed) {
+        if (Math.abs(speed - Math.round(speed)) < 0.05f) {
+            return Math.round(speed) + "×";
+        }
+        return String.format(Locale.ROOT, "%.2f", speed).replaceAll("0+$", "") + "×";
+    }
+
+    /** Next local midnight (00:00). */
+    static long nextMidnightMs() {
+        Calendar c = Calendar.getInstance();
+        c.add(Calendar.DAY_OF_YEAR, 1);
+        c.set(Calendar.HOUR_OF_DAY, 0);
+        c.set(Calendar.MINUTE, 0);
+        c.set(Calendar.SECOND, 0);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTimeInMillis();
+    }
+
+    /** Masked token preview for confirmation dialogs: "abc…xyz". */
+    static String maskToken(String token) {
+        if (token == null) return "";
+        String t = token.trim();
+        if (t.length() <= 8) return "••••••";
+        return t.substring(0, 3) + "…" + t.substring(t.length() - 3);
     }
 
     static void open(Activity activity, Intent intent) {

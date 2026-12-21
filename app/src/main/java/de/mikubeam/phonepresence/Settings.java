@@ -39,9 +39,13 @@ final class Settings {
      *  it hasn't heard of for 3 minutes). */
     static final long HEARTBEAT_MS = 60_000;
 
+    /** Maximum number of recent status entries stored in SharedPreferences. */
+    static final int MAX_STATUS_LOG = 12;
+
     private final SharedPreferences prefs;
     private Set<String> seenCache;
     private String hideText;
+    private List<String> hideRawWords;
     private List<String> hideWords;
 
     Settings(Context context) {
@@ -103,6 +107,26 @@ final class Settings {
 
     void setPaused(boolean paused) { prefs.edit().putBoolean("paused", paused).apply(); }
 
+    /** Epoch ms until which sharing is snoozed (0 = not snoozed). */
+    long snoozeUntil() { return prefs.getLong("snoozeUntil", 0); }
+
+    void setSnoozeUntil(long untilMs) { prefs.edit().putLong("snoozeUntil", Math.max(0, untilMs)).apply(); }
+
+    /** True if permanently paused or currently within a snooze window. */
+    boolean isPausedOrSnoozed() {
+        return paused() || snoozeUntil() > System.currentTimeMillis();
+    }
+
+    /** Clears snooze if it has already expired; returns true if it was cleared. */
+    boolean clearExpiredSnooze() {
+        long until = snoozeUntil();
+        if (until > 0 && until <= System.currentTimeMillis()) {
+            setSnoozeUntil(0);
+            return true;
+        }
+        return false;
+    }
+
     /** Paused longer than this counts as stopped; 0 = a paused video stays until it is closed. */
     long pauseMs() { return prefs.getLong("pauseMs", 600_000); }
 
@@ -112,21 +136,72 @@ final class Settings {
 
     void setHide(String text) { prefs.edit().putString("hide", text.trim()).apply(); }
 
-    /** Whether the title or channel contains a word from the hide list (case doesn't matter). */
-    boolean hidden(String title, String channel) {
+    /** Configured hide words/channels, preserving original casing. */
+    List<String> hideWords() {
+        List<String> out = new ArrayList<>();
+        for (String line : hideText().split("\n")) {
+            String w = line.trim();
+            if (!w.isEmpty()) out.add(w);
+        }
+        return out;
+    }
+
+    /** Adds a word/channel to the hide list (case-insensitive dedupe). Returns true if added. */
+    boolean addHideWord(String word) {
+        String clean = word == null ? "" : word.trim();
+        if (clean.isEmpty()) return false;
+        String lower = clean.toLowerCase(Locale.ROOT);
+        List<String> list = hideWords();
+        for (String existing : list) {
+            if (existing.toLowerCase(Locale.ROOT).equals(lower)) return false;
+        }
+        list.add(clean);
+        prefs.edit().putString("hide", String.join("\n", list)).apply();
+        return true;
+    }
+
+    /** Removes a word/channel from the hide list (case-insensitive). Returns true if removed. */
+    boolean removeHideWord(String word) {
+        if (word == null) return false;
+        String lower = word.trim().toLowerCase(Locale.ROOT);
+        List<String> list = hideWords();
+        boolean removed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (list.get(i).toLowerCase(Locale.ROOT).equals(lower)) {
+                list.remove(i);
+                removed = true;
+            }
+        }
+        if (removed) prefs.edit().putString("hide", String.join("\n", list)).apply();
+        return removed;
+    }
+
+    /** Returns the matching hide word if the title or channel matches, else null. */
+    synchronized String hiddenMatch(String title, String channel) {
         String text = hideText();
         if (!text.equals(hideText)) {
             hideText = text;
+            hideRawWords = new ArrayList<>();
             hideWords = new ArrayList<>();
             for (String line : text.split("\n")) {
-                String w = line.trim().toLowerCase(Locale.ROOT);
-                if (!w.isEmpty()) hideWords.add(w);
+                String raw = line.trim();
+                if (!raw.isEmpty()) {
+                    hideRawWords.add(raw);
+                    hideWords.add(raw.toLowerCase(Locale.ROOT));
+                }
             }
         }
-        if (hideWords.isEmpty()) return false;
-        String t = (title + "\n" + channel).toLowerCase(Locale.ROOT);
-        for (String w : hideWords) if (t.contains(w)) return true;
-        return false;
+        if (hideWords.isEmpty()) return null;
+        String t = ((title == null ? "" : title) + "\n" + (channel == null ? "" : channel)).toLowerCase(Locale.ROOT);
+        for (int i = 0; i < hideWords.size(); i++) {
+            if (t.contains(hideWords.get(i))) return hideRawWords.get(i);
+        }
+        return null;
+    }
+
+    /** Whether the title or channel contains a word from the hide list (case doesn't matter). */
+    boolean hidden(String title, String channel) {
+        return hiddenMatch(title, channel) != null;
     }
 
     /** Whether the Quick Settings tile is added (the tile reports it). */
@@ -145,12 +220,42 @@ final class Settings {
 
     void setStatus(String status) { prefs.edit().putString("status", status).apply(); }
 
-    /** The newest version on GitHub as last seen ("0.4.0"), and when that was checked. */
+    /** Recent timestamped status entries (newest first). */
+    List<String> statusLog() {
+        List<String> out = new ArrayList<>();
+        String raw = prefs.getString("statusLog", "");
+        if (raw.isEmpty()) return out;
+        for (String line : raw.split("\n")) {
+            if (!line.isEmpty()) out.add(line);
+        }
+        return out;
+    }
+
+    void appendStatusLog(String entry) {
+        if (entry == null || entry.trim().isEmpty()) return;
+        String clean = entry.replace('\n', ' ').trim();
+        List<String> list = statusLog();
+        list.add(0, clean);
+        if (list.size() > MAX_STATUS_LOG) list = list.subList(0, MAX_STATUS_LOG);
+        prefs.edit().putString("statusLog", String.join("\n", list)).apply();
+    }
+
+    void clearStatusLog() {
+        prefs.edit().remove("statusLog").apply();
+    }
+
+    /** The newest version on GitHub as last seen ("0.4.0"), its APK URL, and when that was checked. */
     String latestVersion() { return prefs.getString("latest", ""); }
+
+    String latestApkUrl() { return prefs.getString("latestApkUrl", ""); }
 
     long latestCheckedAt() { return prefs.getLong("latestAt", 0); }
 
-    void setLatest(String version, long when) {
-        prefs.edit().putString("latest", version).putLong("latestAt", when).apply();
+    void setLatest(String version, String apkUrl, long when) {
+        prefs.edit()
+                .putString("latest", version)
+                .putString("latestApkUrl", apkUrl == null ? "" : apkUrl)
+                .putLong("latestAt", when)
+                .apply();
     }
 }

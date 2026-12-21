@@ -4,18 +4,30 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.BaseAdapter;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
-import de.mikubeam.phonepresence.R.attr;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.chip.Chip;
+import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.textfield.MaterialAutoCompleteTextView;
@@ -25,24 +37,40 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
-/** Settings: which apps count, website and token (with a test), the hide list, version and updates.
- *  Switches save at once, text fields when leaving the screen. */
+import de.mikubeam.phonepresence.R.attr;
+
+/** Settings: which apps count, website and token (with a test), hide chips, version and updates. */
 public class SettingsActivity extends AppCompatActivity {
     private static final String SOURCE = "https://github.com/OctoMiku01/phone-presence";
 
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private Settings settings;
     private LinearLayout apps;
-    private TextInputEditText url, token, hide;
-    private TextView testResult, updateResult;
+    private TextInputEditText url, token, hideInput;
+    private ChipGroup hideChips;
+    private TextView testResult, updateResult, savedIndicator;
     private MaterialButton test, checkUpdate;
     private boolean updateFound;
+    private String latestVersion = "";
+    private String latestApkUrl = "";
+    private String lastSavedUrl = "";
+    private String lastSavedToken = "";
+
+    private final Runnable hideSaved = () -> {
+        if (savedIndicator == null) return;
+        savedIndicator.animate().alpha(0f).setDuration(250).withEndAction(() ->
+                savedIndicator.setVisibility(View.GONE)).start();
+    };
+
+    private final Runnable saveWebsiteDebounced = () -> saveWebsite(true);
 
     /** An app in the list: package, name, icon. */
     private static final class App {
         String pkg, name;
-        android.graphics.drawable.Drawable icon;
+        Drawable icon;
     }
 
     @Override
@@ -53,17 +81,45 @@ public class SettingsActivity extends AppCompatActivity {
         Ui.edgeToEdge(this, findViewById(R.id.root), findViewById(R.id.scroll));
         ((MaterialToolbar) findViewById(R.id.toolbar)).setNavigationOnClickListener(v -> finish());
 
+        savedIndicator = findViewById(R.id.saved_indicator);
+
         apps = findViewById(R.id.apps);
         findViewById(R.id.add_app).setOnClickListener(v -> addApp());
         showApps();
 
         url = findViewById(R.id.url);
         token = findViewById(R.id.token);
-        hide = findViewById(R.id.hide);
-        url.setText(settings.url());
-        token.setText(settings.token());
-        hide.setText(settings.hideText());
+        lastSavedUrl = settings.url();
+        lastSavedToken = settings.token();
+        url.setText(lastSavedUrl);
+        token.setText(lastSavedToken);
+
+        TextWatcher websiteWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                handler.removeCallbacks(saveWebsiteDebounced);
+                handler.postDelayed(saveWebsiteDebounced, 700);
+            }
+        };
+        url.addTextChangedListener(websiteWatcher);
+        token.addTextChangedListener(websiteWatcher);
+
         showPauseTime();
+
+        hideChips = findViewById(R.id.hide_chips);
+        hideInput = findViewById(R.id.hide_input);
+        findViewById(R.id.hide_add).setOnClickListener(v -> addHideEntry());
+        hideInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                addHideEntry();
+                return true;
+            }
+            return false;
+        });
+        showHideChips();
 
         testResult = findViewById(R.id.test_result);
         test = findViewById(R.id.test);
@@ -73,8 +129,15 @@ public class SettingsActivity extends AppCompatActivity {
         updateResult = findViewById(R.id.update_result);
         updateResult.setVisibility(View.GONE);
         checkUpdate = findViewById(R.id.check_update);
+        latestVersion = settings.latestVersion();
+        latestApkUrl = settings.latestApkUrl();
+        if (!latestVersion.isEmpty() && Updates.newer(latestVersion, Updates.installed(this))) {
+            updateFound = true;
+            checkUpdate.setText("Download");
+            result(updateResult, R.drawable.ic_download, "Version " + latestVersion + " is available");
+        }
         checkUpdate.setOnClickListener(v -> {
-            if (updateFound) Ui.openLink(this, Updates.RELEASES);
+            if (updateFound) Updates.downloadAndInstall(this, latestApkUrl, latestVersion);
             else checkForUpdate();
         });
         findViewById(R.id.source).setOnClickListener(v -> Ui.openLink(this, SOURCE));
@@ -82,18 +145,76 @@ public class SettingsActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
-        saveTexts();
+        handler.removeCallbacks(saveWebsiteDebounced);
+        saveWebsite(false);
         super.onPause();
     }
 
-    private void saveTexts() {
-        settings.setWebsite(text(url), text(token));
-        settings.setHide(text(hide));
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(hideSaved);
+        handler.removeCallbacks(saveWebsiteDebounced);
+        super.onDestroy();
+    }
+
+    private void saveWebsite(boolean feedback) {
+        String u = text(url).trim();
+        String t = text(token).trim();
+        String normalizedUrl = u.isEmpty() ? Settings.DEFAULT_URL : u;
+        while (normalizedUrl.endsWith("/")) normalizedUrl = normalizedUrl.substring(0, normalizedUrl.length() - 1);
+        if (normalizedUrl.isEmpty()) normalizedUrl = Settings.DEFAULT_URL;
+        if (normalizedUrl.equals(lastSavedUrl) && t.equals(lastSavedToken)) return;
+        lastSavedUrl = normalizedUrl;
+        lastSavedToken = t;
+        settings.setWebsite(normalizedUrl, t);
         WatchService.poke();
+        if (feedback) showSaved();
+    }
+
+    private void showSaved() {
+        handler.removeCallbacks(hideSaved);
+        savedIndicator.animate().cancel();
+        savedIndicator.setVisibility(View.VISIBLE);
+        savedIndicator.setAlpha(1f);
+        handler.postDelayed(hideSaved, 2_000);
     }
 
     private static String text(TextInputEditText field) {
         return field.getText() == null ? "" : field.getText().toString();
+    }
+
+    // ---------- Hide list chips ----------
+
+    private void showHideChips() {
+        hideChips.removeAllViews();
+        List<String> words = settings.hideWords();
+        hideChips.setVisibility(words.isEmpty() ? View.GONE : View.VISIBLE);
+        for (String w : words) {
+            Chip chip = new Chip(this);
+            chip.setText(w);
+            chip.setCloseIconVisible(true);
+            chip.setCheckable(false);
+            chip.setOnCloseIconClickListener(v -> {
+                if (settings.removeHideWord(w)) {
+                    WatchService.poke();
+                    showHideChips();
+                    showSaved();
+                }
+            });
+            hideChips.addView(chip);
+        }
+    }
+
+    private void addHideEntry() {
+        String raw = text(hideInput).trim();
+        if (raw.isEmpty()) return;
+        boolean added = settings.addHideWord(raw);
+        hideInput.setText("");
+        if (added) {
+            WatchService.poke();
+            showHideChips();
+            showSaved();
+        }
     }
 
     // ---------- Paused videos ----------
@@ -106,8 +227,10 @@ public class SettingsActivity extends AppCompatActivity {
         for (int i = 0; i < Settings.PAUSE_CHOICES.length; i++) if (Settings.PAUSE_CHOICES[i] == current) index = i;
         box.setText(Settings.PAUSE_NAMES[index], false);
         box.setOnItemClickListener((parent, view, position, id) -> {
+            if (settings.pauseMs() == Settings.PAUSE_CHOICES[position]) return;
             settings.setPauseMs(Settings.PAUSE_CHOICES[position]);
             WatchService.poke();
+            showSaved();
         });
     }
 
@@ -141,6 +264,7 @@ public class SettingsActivity extends AppCompatActivity {
             toggle.setOnCheckedChangeListener((v, on) -> {
                 settings.setApp(app.pkg, on);
                 WatchService.poke();
+                showSaved();
             });
             row.setOnClickListener(v -> toggle.toggle());
             apps.addView(row);
@@ -162,7 +286,7 @@ public class SettingsActivity extends AppCompatActivity {
         }
     }
 
-    /** Lets you pick any app with a launcher icon (for a video app not known and not seen yet). */
+    /** Custom searchable app picker with real icons, display names, and package names. */
     private void addApp() {
         PackageManager pm = getPackageManager();
         List<ResolveInfo> found = pm.queryIntentActivities(
@@ -170,7 +294,7 @@ public class SettingsActivity extends AppCompatActivity {
         Set<String> shown = new LinkedHashSet<>(Settings.VIDEO_APPS);
         shown.addAll(settings.seen());
         shown.addAll(settings.apps());
-        List<App> list = new ArrayList<>();
+        List<App> all = new ArrayList<>();
         Set<String> added = new LinkedHashSet<>();
         for (ResolveInfo r : found) {
             String pkg = r.activityInfo.packageName;
@@ -178,28 +302,80 @@ public class SettingsActivity extends AppCompatActivity {
             App app = new App();
             app.pkg = pkg;
             app.name = r.loadLabel(pm).toString();
-            list.add(app);
+            app.icon = r.loadIcon(pm);
+            all.add(app);
         }
-        Collections.sort(list, (a, b) -> a.name.compareToIgnoreCase(b.name));
-        String[] names = new String[list.size()];
-        for (int i = 0; i < names.length; i++) names[i] = list.get(i).name;
-        new MaterialAlertDialogBuilder(this)
+        Collections.sort(all, (a, b) -> a.name.compareToIgnoreCase(b.name));
+
+        View view = LayoutInflater.from(this).inflate(R.layout.dialog_add_app, null);
+        TextInputEditText search = view.findViewById(R.id.app_search);
+        ListView listView = view.findViewById(R.id.app_list);
+        TextView empty = view.findViewById(R.id.app_empty);
+
+        List<App> filtered = new ArrayList<>(all);
+        BaseAdapter adapter = new BaseAdapter() {
+            @Override public int getCount() { return filtered.size(); }
+            @Override public App getItem(int position) { return filtered.get(position); }
+            @Override public long getItemId(int position) { return position; }
+
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                View row = convertView != null ? convertView
+                        : LayoutInflater.from(SettingsActivity.this).inflate(R.layout.row_add_app, parent, false);
+                App app = filtered.get(position);
+                ((ImageView) row.findViewById(R.id.icon)).setImageDrawable(app.icon);
+                ((TextView) row.findViewById(R.id.name)).setText(app.name);
+                ((TextView) row.findViewById(R.id.pkg)).setText(app.pkg);
+                return row;
+            }
+        };
+        listView.setAdapter(adapter);
+        empty.setVisibility(filtered.isEmpty() ? View.VISIBLE : View.GONE);
+        listView.setVisibility(filtered.isEmpty() ? View.GONE : View.VISIBLE);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
                 .setTitle("Add app")
-                .setItems(names, (d, i) -> {
-                    String pkg = list.get(i).pkg;
-                    settings.addSeen(pkg);   // stays in the list even when switched off later
-                    settings.setApp(pkg, true);
-                    WatchService.poke();
-                    showApps();
-                })
+                .setView(view)
                 .setNegativeButton("Cancel", null)
                 .show();
+
+        listView.setOnItemClickListener((parent, v, pos, id) -> {
+            if (pos < 0 || pos >= filtered.size()) return;
+            String pkg = filtered.get(pos).pkg;
+            settings.addSeen(pkg);   // stays in the list even when switched off later
+            settings.setApp(pkg, true);
+            WatchService.poke();
+            showApps();
+            showSaved();
+            dialog.dismiss();
+        });
+
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                String q = s == null ? "" : s.toString().trim().toLowerCase(Locale.ROOT);
+                filtered.clear();
+                for (App app : all) {
+                    if (q.isEmpty()
+                            || app.name.toLowerCase(Locale.ROOT).contains(q)
+                            || app.pkg.toLowerCase(Locale.ROOT).contains(q)) {
+                        filtered.add(app);
+                    }
+                }
+                adapter.notifyDataSetChanged();
+                boolean none = filtered.isEmpty();
+                empty.setVisibility(none ? View.VISIBLE : View.GONE);
+                listView.setVisibility(none ? View.GONE : View.VISIBLE);
+            }
+        });
     }
 
     // ---------- Website ----------
 
     private void testWebsite() {
-        saveTexts();
+        handler.removeCallbacks(saveWebsiteDebounced);
+        saveWebsite(true);
         String u = settings.url(), t = settings.token();
         test.setEnabled(false);
         result(testResult, 0, "Testing…");
@@ -218,6 +394,7 @@ public class SettingsActivity extends AppCompatActivity {
                 test.setEnabled(true);
                 if (finalError == null) {
                     WatchService.lastError = null;
+                    WatchService.poke();
                     result(testResult, R.drawable.ic_check_circle, "Website and token work");
                 } else {
                     result(testResult, R.drawable.ic_error, finalError);
@@ -233,7 +410,7 @@ public class SettingsActivity extends AppCompatActivity {
         int color = Ui.color(view, icon == R.drawable.ic_error ? attr.colorError
                 : icon == 0 ? attr.colorOnSurfaceVariant : attr.colorPrimary);
         view.setTextColor(color);
-        if (icon != 0) view.getCompoundDrawablesRelative()[0].setTint(color);
+        if (icon != 0) view.getCompoundDrawablesRelative()[0].mutate().setTint(color);
     }
 
     // ---------- Updates ----------
@@ -242,22 +419,26 @@ public class SettingsActivity extends AppCompatActivity {
         checkUpdate.setEnabled(false);
         result(updateResult, 0, "Looking on GitHub…");
         new Thread(() -> {
-            String latest = null, error = null;
+            Updates.Release rel = null;
+            String error = null;
             try {
-                latest = Updates.latest();
-                settings.setLatest(latest, System.currentTimeMillis());
+                rel = Updates.fetchLatest();
+                settings.setLatest(rel.version, rel.apkUrl, System.currentTimeMillis());
             } catch (Exception e) {
                 error = "GitHub not reachable";
             }
-            String l = latest, err = error;
+            Updates.Release found = rel;
+            String err = error;
             runOnUiThread(() -> {
                 checkUpdate.setEnabled(true);
                 if (err != null) {
                     result(updateResult, R.drawable.ic_error, err);
-                } else if (Updates.newer(l, Updates.installed(this))) {
+                } else if (found != null && Updates.newer(found.version, Updates.installed(this))) {
                     updateFound = true;
+                    latestVersion = found.version;
+                    latestApkUrl = found.apkUrl;
                     checkUpdate.setText("Download");
-                    result(updateResult, R.drawable.ic_download, "Version " + l + " is available");
+                    result(updateResult, R.drawable.ic_download, "Version " + found.version + " is available");
                 } else {
                     result(updateResult, R.drawable.ic_check_circle, "You have the newest version");
                 }
