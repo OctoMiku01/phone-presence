@@ -66,6 +66,11 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
     private String discordStatus = "offline";
     private List<DiscordSite.GameInfo> currentGames = new ArrayList<>();
     private String pushedPresenceJson;
+    private String leaderError;
+    private String musicError;
+    private String watchError;
+    private String gatewayError;
+    private String gamesError;
 
     DiscordFallbackEngine(Settings settings) {
         this.settings = settings;
@@ -124,7 +129,12 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
                 try { DiscordSite.reportLeader(siteUrl, siteToken, "phone", false); } catch (Exception ignored) {}
             }
             leader = null;
-            lastError = null;
+            leaderError = null;
+            musicError = null;
+            watchError = null;
+            gatewayError = null;
+            gamesError = null;
+            syncError();
             statusSummary = "off".equals(mode) ? "Off" : "Not configured";
         } else if ("force".equals(mode)) {
             shouldRun = true;
@@ -135,10 +145,11 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
                     DiscordSite.LeaderResult res = DiscordSite.reportLeader(siteUrl, siteToken, "phone", true);
                     leaseClaimed = true;
                     leader = res.leader;
-                    lastError = null;
+                    leaderError = null;
                 } catch (Exception e) {
-                    lastError = e.getMessage();
+                    leaderError = e.getMessage();
                 }
+                syncError();
             }
         } else { // auto
             if (now >= nextLeaderCheck) {
@@ -148,11 +159,12 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
                     leaseClaimed = true;
                     leader = res.leader;
                     shouldRun = res.supported && res.isLeader;
-                    lastError = res.supported ? null : "Website missing /api/discord-leader";
+                    leaderError = res.supported ? null : "Website missing /api/discord-leader";
                 } catch (Exception e) {
-                    lastError = e.getMessage();
+                    leaderError = e.getMessage();
                     shouldRun = false;
                 }
+                syncError();
             } else {
                 shouldRun = active;
             }
@@ -179,6 +191,8 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
         } else if (!"null".equals(sentMusicJson) || currentTrackText != null) {
             sentMusicJson = "null";
             currentTrackText = null;
+            musicError = null;
+            syncError();
             headless.clearMusic();
         }
 
@@ -190,6 +204,8 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
         } else if (!"null".equals(sentWatchJson) || currentVideoText != null) {
             sentWatchJson = "null";
             currentVideoText = null;
+            watchError = null;
+            syncError();
             lastWatchStartMs = 0;
             lastWatchEndMs = 0;
             headless.clearWatch();
@@ -213,6 +229,11 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
         currentTrackText = null;
         currentVideoText = null;
         currentGamesText = null;
+        musicError = null;
+        watchError = null;
+        gatewayError = null;
+        gamesError = null;
+        syncError();
         lastWatchStartMs = 0;
         lastWatchEndMs = 0;
         if (gateway != null) {
@@ -256,30 +277,40 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
             DiscordSite.TrackInfo t = DiscordSite.fetchNowPlaying(siteUrl, siteToken);
             currentTrackText = t != null ? t.artist + " – " + t.name : null;
             boolean suppress = settings.discordSpotifyStepAside() && spotifyActive;
-            JSONObject act = (t != null && !suppress) ? buildMusicActivity(t, settings.discordClientId()) : null;
+            String appId = settings.discordOAuthClientId();
+            if (appId.isEmpty()) appId = settings.discordClientId();
+            JSONObject act = (t != null && !suppress) ? buildMusicActivity(t, appId) : null;
             String json = act == null ? "null" : act.toString();
             if (!json.equals(sentMusicJson) || headless.needsMusicRefresh()) {
                 headless.setMusic(act);
                 sentMusicJson = json;
             }
+            musicError = null;
         } catch (Exception e) {
-            lastError = e.getMessage();
+            musicError = "Music: " + e.getMessage();
         }
+        syncError();
     }
 
     private void updateWatching(String siteUrl, String siteToken) {
         try {
             DiscordSite.VideoInfo v = DiscordSite.fetchNowWatching(siteUrl, siteToken);
             currentVideoText = v != null ? v.title : null;
-            JSONObject act = v != null ? buildWatchingActivity(v, settings.discordWatchingClientId()) : null;
+            // Headless sessions must use the application_id that issued the OAuth2 token;
+            // using a separate Watching Client ID triggers HTTP 400 (code 50001 Missing Access).
+            String appId = settings.discordOAuthClientId();
+            if (appId.isEmpty()) appId = settings.discordWatchingClientId();
+            JSONObject act = v != null ? buildWatchingActivity(v, appId) : null;
             String json = act == null ? "null" : act.toString();
             if (!json.equals(sentWatchJson) || headless.needsWatchRefresh()) {
                 headless.setWatch(act);
                 sentWatchJson = json;
             }
+            watchError = null;
         } catch (Exception e) {
-            lastError = e.getMessage();
+            watchError = "Video: " + e.getMessage();
         }
+        syncError();
     }
 
     private JSONObject buildMusicActivity(DiscordSite.TrackInfo t, String appId) throws JSONException {
@@ -356,7 +387,7 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
         if (ts != null) obj.put("timestamps", ts);
         JSONObject assets = new JSONObject();
         if (v.thumb != null && v.thumb.length() <= 256) assets.put("large_image", v.thumb);
-        if ("pc".equals(v.device) || "phone".equals(v.device)) {
+        if (appId.equals(settings.discordWatchingClientId()) && ("pc".equals(v.device) || "phone".equals(v.device))) {
             assets.put("small_image", v.device);
             assets.put("small_text", "phone".equals(v.device) ? "Phone" : "PC");
         }
@@ -416,18 +447,30 @@ final class DiscordFallbackEngine implements DiscordGateway.Listener {
 
     @Override
     public void onStateChanged() {
-        if (gateway != null && gateway.getLastError() != null) {
-            lastError = gateway.getLastError();
-        }
+        String err = gateway != null ? gateway.getLastError() : null;
+        gatewayError = (err != null && !err.isEmpty()) ? "Gateway: " + err : null;
+        syncError();
+    }
+
+    private void syncError() {
+        List<String> parts = new ArrayList<>();
+        if (leaderError != null && !leaderError.isEmpty()) parts.add(leaderError);
+        if (musicError != null && !musicError.isEmpty()) parts.add(musicError);
+        if (watchError != null && !watchError.isEmpty()) parts.add(watchError);
+        if (gatewayError != null && !gatewayError.isEmpty()) parts.add(gatewayError);
+        if (gamesError != null && !gamesError.isEmpty()) parts.add(gamesError);
+        lastError = parts.isEmpty() ? null : String.join(" · ", parts);
     }
 
     private void pushGames(String siteUrl, String siteToken, String status, List<DiscordSite.GameInfo> games, boolean isClear) {
         try {
             DiscordSite.pushPresence(siteUrl, siteToken, status, games);
             if (!isClear) pushedPresenceJson = serialize(status, games);
+            gamesError = null;
         } catch (Exception e) {
-            lastError = e.getMessage();
+            gamesError = "Games: " + e.getMessage();
         }
+        syncError();
     }
 
     private long sessionStart(String name, long reported) {
